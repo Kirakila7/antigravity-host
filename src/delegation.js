@@ -49,8 +49,8 @@ export function parseDelegation(input) {
   let idx = 0;
   while (idx < tokens.length && tokens[idx].startsWith('#')) {
     const key = tokens[idx].slice(1).toLowerCase();
+    if (!Object.hasOwn(HARNESS_ALIASES, key)) break;
     const mapped = HARNESS_ALIASES[key];
-    if (!mapped) break;
     if (!targets.includes(mapped)) targets.push(mapped);
     idx += 1;
   }

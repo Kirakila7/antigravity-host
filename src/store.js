@@ -39,7 +39,11 @@ export class HostStore {
             return {
               ...this._defaultState(),
               ...parsed,
-              sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+              sessions: (Array.isArray(parsed.sessions) ? parsed.sessions : []).map(s => ({
+                pinned: false, unread: false, durationMs: null,
+                ...s,
+                messages: (s.messages || []).map(m => ({ durationMs: null, ...m })),
+              })),
               workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
             };
           }
@@ -88,6 +92,7 @@ export class HostStore {
     harness = 'agy',
     workspace = this.state.activeWorkspace || process.cwd(),
     parentId = null,
+    delegationMessageId = null,
     handoffFrom = null,
     model = '',
     effort = 'high',
@@ -102,6 +107,7 @@ export class HostStore {
       harness,
       workspace: path.resolve(workspace || process.cwd()),
       parentId: parentId || null,
+      delegationMessageId,
       handoffFrom: handoffFrom || null,
       externalConversationId: '',
       model: model || '',
@@ -109,6 +115,9 @@ export class HostStore {
       mode: mode || 'auto',
       sandbox: sandbox !== false,
       doneTaskId: doneTaskId || '',
+      pinned: false,
+      unread: false,
+      durationMs: null,
       status: 'idle', // idle | running | error
       createdAt: now,
       updatedAt: now,
@@ -116,7 +125,6 @@ export class HostStore {
     };
     this.state.sessions.unshift(session);
     this.ensureWorkspace(session.workspace);
-    this.save();
     return session;
   }
 
@@ -131,12 +139,15 @@ export class HostStore {
       thoughts: String(msg.thoughts || ''),
       tools: Array.isArray(msg.tools) ? msg.tools : [],
       status: msg.status || 'done',
+      durationMs: msg.durationMs ?? null,
+      ...(msg.delegationResults ? { delegationResults: msg.delegationResults } : {}),
       ts: Date.now(),
     };
     s.messages.push(entry);
     s.updatedAt = entry.ts;
     if (s.messages.length === 1 && entry.role === 'user' && s.title.startsWith('New ')) {
-      s.title = entry.content.replace(/\s+/g, ' ').slice(0, 44) || s.title;
+      const title = entry.content.replace(/\s+/g, ' ').trim();
+      if (title) s.title = title.length > 64 ? title.slice(0, 63).trimEnd() + '…' : title;
     }
     this.save();
     return entry;
@@ -145,18 +156,86 @@ export class HostStore {
   updateSession(sessionId, patch) {
     const s = this.getSession(sessionId);
     if (!s) return null;
-    Object.assign(s, patch, { updatedAt: Date.now() });
+    // Reading or pinning a thread must not move it to the top of Recent.
+    Object.assign(s, patch);
+    if (Object.keys(patch).some(key => key !== 'unread' && key !== 'pinned')) s.updatedAt = Date.now();
     this.save();
     return s;
   }
 
-  deleteSession(sessionId) {
-    const before = this.state.sessions.length;
-    this.state.sessions = this.state.sessions.filter(s => s.id !== sessionId && s.parentId !== sessionId);
-    if (this.state.sessions.length !== before) {
-      this.save();
-      return true;
+  updateDelegationResult(child, message) {
+    const parent = this.getSession(child.parentId);
+    const notice = parent?.messages.find(m => m.id === child.delegationMessageId);
+    if (!notice?.delegationResults) return null;
+    const card = {
+      childId: child.id,
+      harness: child.harness,
+      messageId: message.id,
+      status: message.status,
+      durationMs: message.durationMs,
+      snippet: (message.content || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    };
+    const index = notice.delegationResults.findIndex(r => r.childId === child.id);
+    if (index === -1) notice.delegationResults.push(card);
+    else notice.delegationResults[index] = card;
+    parent.updatedAt = Date.now();
+    if (message.status !== 'running') parent.unread = true;
+    return parent;
+  }
+
+  recoverInterruptedRuns() {
+    for (const s of this.state.sessions) {
+      if (s.doneSync === 'syncing') s.doneSync = 'unknown';
+      if (s.status !== 'running') continue;
+      s.status = 'error';
+      s.unread = true;
+      for (const m of s.messages.filter(m => m.status === 'running')) {
+        m.status = 'error';
+        m.content += (m.content ? '\n\n' : '') + 'Host stopped before this run finished.';
+        for (const t of m.tools || []) if (t.status === 'running') t.status = 'stopped';
+        this.updateDelegationResult(s, m);
+      }
     }
-    return false;
+  }
+
+  search(query) {
+    const q = query.trim().toLowerCase();
+    const results = { sessions: [], messages: [], workspaces: [] };
+    if (!q) return results;
+    const sessions = this.listSessions();
+    const workspaces = new Set([...this.state.workspaces, ...sessions.map(s => s.workspace)]);
+    results.workspaces = [...workspaces].filter(w => w.toLowerCase().includes(q)).slice(0, 30);
+    for (const s of sessions) {
+      if (results.sessions.length < 30 && s.title.toLowerCase().includes(q)) {
+        results.sessions.push({ id: s.id, title: s.title, workspace: s.workspace, harness: s.harness });
+      }
+      for (let i = s.messages.length - 1; i >= 0 && results.messages.length < 30; i--) {
+        const m = s.messages[i];
+        const content = [m.content, ...(m.delegationResults || []).map(r => r.snippet)].join(' ').trim();
+        const at = content.toLowerCase().indexOf(q);
+        if (at >= 0) results.messages.push({
+          sessionId: s.id, messageId: m.id, title: s.title,
+          snippet: content.slice(Math.max(0, at - 40), at + q.length + 80).replace(/\s+/g, ' '),
+        });
+      }
+    }
+    return results;
+  }
+
+  descendantIds(sessionId) {
+    if (!this.getSession(sessionId)) return [];
+    const ids = new Set([sessionId]);
+    for (const id of ids) {
+      for (const s of this.state.sessions) if (s.parentId === id) ids.add(s.id);
+    }
+    return [...ids];
+  }
+
+  deleteSession(sessionId) {
+    const ids = new Set(this.descendantIds(sessionId));
+    if (!ids.size) return false;
+    this.state.sessions = this.state.sessions.filter(s => !ids.has(s.id));
+    this.save();
+    return true;
   }
 }

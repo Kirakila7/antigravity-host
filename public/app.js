@@ -1,476 +1,509 @@
-(() => {
-  const $ = s => document.querySelector(s);
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+import { $, esc, icon, badge, baseName, pref, savePref, api, copyText, notify, guarded } from './ui.js';
+import { createTimeline, renderSessions } from './conversations.js';
+import { createInspector } from './inspector.js';
+import { createPalette } from './palette.js';
 
-  // Capture ?token=... from Mobile QR URL & persist in sessionStorage
-  const urlParams = new URLSearchParams(location.search);
-  const urlToken = urlParams.get('token');
-  if (urlToken) {
-    sessionStorage.setItem('agy_host_token', urlToken);
-    history.replaceState({}, '', location.pathname);
+const root = document.documentElement;
+const url = new URL(location.href);
+if (url.searchParams.has('token')) {
+  sessionStorage.setItem('agy_host_token', url.searchParams.get('token'));
+  url.searchParams.delete('token');
+  history.replaceState(history.state, '', url);
+}
+const state = { sessions: [], workspaces: [], workspace: '', activeId: null, harnesses: {}, boot: null, demo: false };
+const active = () => state.sessions.find(s => s.id === state.activeId);
+const draftKey = () => state.activeId || 'new:' + state.workspace;
+const defaults = { harness: 'agy', mode: 'auto', effort: 'high', sandbox: true };
+const harnessDrafts = new Map();
+const timeline = createTimeline(state);
+const inspector = createInspector(state, active, openSession);
+const input = $('#promptInput');
+const narrow = matchMedia('(max-width: 880px)');
+let folded;
+try { folded = new Set(JSON.parse(pref('folded', '[]'))); } catch { folded = new Set(); }
+let activeDrawer = '', drawerOpener, editAction, source, frame, sending = false;
+let dirty = new Set();
+const acknowledging = new Set();
+const activeTab = () => pref('tab_' + root.dataset.view, root.dataset.view === 'native' ? 'artifacts' : 'ecosystem');
+const currentWorkspace = () => active()?.workspace || state.workspace;
+
+function rememberDraft() {
+  const key = 'agy_draft_' + draftKey();
+  if (input.value) sessionStorage.setItem(key, input.value);
+  else sessionStorage.removeItem(key);
+}
+function upsert(session) {
+  const i = state.sessions.findIndex(s => s.id === session.id);
+  if (i < 0) state.sessions.unshift(session);
+  else state.sessions[i] = session;
+  if (!state.workspaces.includes(session.workspace)) state.workspaces.push(session.workspace);
+}
+function sidebar() {
+  $('#wsPath').textContent = baseName(currentWorkspace());
+  $('#switchWsBtn').title = currentWorkspace();
+  renderSessions(state, root.dataset.view, folded);
+}
+function syncSendButton() {
+  $('#sendBtn').disabled = sending || !state.boot || !input.value.trim();
+}
+function syncComposer() {
+  const s = active(), settings = s || defaults;
+  const harness = harnessDrafts.get(draftKey()) || settings.harness;
+  $('#harnessSelect').value = harness;
+  $('#modeSelect').value = settings.mode;
+  $('#effortSelect').value = settings.effort;
+  $('#sandboxBtn').innerHTML = icon(settings.sandbox ? 'lock' : 'unlock');
+  $('#sandboxBtn').setAttribute('aria-pressed', String(settings.sandbox));
+  $('#sandboxBtn').title = 'Antigravity CLI sandbox ' + (settings.sandbox ? 'on' : 'off');
+  $('#composerStatus').textContent = (state.demo || harness === 'demo' ? 'Demo · ' : '') + (state.harnesses[harness]?.label || 'Antigravity');
+  $('#stopBtn').hidden = s?.status !== 'running';
+  $('#sendBtn').hidden = s?.status === 'running';
+  syncSendButton();
+}
+function renderThread(withMessages = true) {
+  const s = active();
+  $('#activeTitle').textContent = s?.title || (root.dataset.view === 'native' ? 'New conversation' : 'New session');
+  $('#threadWorkspace').textContent = baseName(currentWorkspace());
+  $('#activeHarnessChip').innerHTML = s ? badge(s.harness, state.harnesses) : '';
+  $('#threadMenuBtn').hidden = !s;
+  $('#threadPinText').textContent = s?.pinned ? 'Unpin conversation' : 'Pin conversation';
+  if (withMessages) timeline.sync(s);
+  syncComposer();
+  if (withMessages) inspector.contextChanged();
+}
+function acknowledge() {
+  const s = active();
+  if (!s?.unread || document.hidden || acknowledging.has(s.id)) return;
+  acknowledging.add(s.id);
+  api('/api/sessions/' + s.id, 'PATCH', { unread: false }).then(() => {
+    acknowledging.delete(s.id);
+    if (s === active()) { s.unread = false; sidebar(); }
+    // Another child can finish while this read acknowledgment is in flight.
+    if (active()?.id === s.id && active().unread) acknowledge();
+  }).catch(err => { acknowledging.delete(s.id); notify(err.message); });
+}
+function chooseSession(id, messageId, workspace = state.workspace) {
+  const s = state.sessions.find(s => s.id === id);
+  if (id && !s) return;
+  if (state.activeId !== id || (!id && state.workspace !== workspace)) {
+    rememberDraft();
+    state.activeId = id;
+    state.workspace = s?.workspace || workspace;
+    savePref('session', id || '');
+    input.value = sessionStorage.getItem('agy_draft_' + draftKey()) || '';
   }
-  const authToken = () => sessionStorage.getItem('agy_host_token') || '';
-
-  async function api(path, opts = {}) {
-    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-    const tok = authToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const resp = await fetch(path, { ...opts, headers });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data;
+  closeDrawer();
+  closePopovers();
+  sidebar();
+  renderThread();
+  if (messageId) timeline.jump(messageId);
+  acknowledge();
+}
+function openSession(session) {
+  // A newer streaming event may already have arrived before the POST response.
+  if (!state.sessions.some(s => s.id === session.id)) upsert(session);
+  chooseSession(session.id);
+}
+async function patchSession(id, patch) {
+  const previous = state.sessions.find(s => s.id === id);
+  const res = await api('/api/sessions/' + id, 'PATCH', patch);
+  if (previous && state.sessions.find(s => s.id === id) === previous) {
+    // Only metadata changed. Keep any deltas received during this request.
+    Object.assign(previous, Object.fromEntries(Object.keys(patch).map(k => [k, res.session[k]])));
   }
-
-  function renderMarkdown(md) {
-    let html = esc(md || '');
-    html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre>${code.trim()}</pre>`);
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/^&gt;\s?(.*)$/gm, '<blockquote style="margin:4px 0;padding-left:10px;border-left:2px solid var(--accent);color:var(--muted)">$1</blockquote>');
-    return html;
-  }
-
-  let state = {
-    bootstrap: null,
-    sessions: [],
-    activeId: null,
-    harnesses: {},
-    doneTasks: [],
-    doneConnected: false,
-    doneError: '',
-  };
-
-  function activeSession() {
-    return state.sessions.find(s => s.id === state.activeId) || null;
-  }
-
-  function renderSidebar() {
-    const b = state.bootstrap;
-    if (!b) return;
-    $('#modeBadge').textContent = b.demo ? 'DEMO' : `v${b.version}`;
-    $('#wsPath').textContent = b.activeWorkspace || '—';
-    $('#wsPath').title = b.activeWorkspace || '';
-
-    const roots = state.sessions.filter(s => !s.parentId);
-    const childrenByParent = new Map();
-    for (const s of state.sessions) {
-      if (s.parentId) {
-        if (!childrenByParent.has(s.parentId)) childrenByParent.set(s.parentId, []);
-        childrenByParent.get(s.parentId).push(s);
-      }
-    }
-
-    const ordered = [];
-    for (const r of roots) {
-      ordered.push({ s: r, isChild: false });
-      const kids = childrenByParent.get(r.id) || [];
-      for (const k of kids) ordered.push({ s: k, isChild: true });
-    }
-    // Orphan children fallback
-    for (const s of state.sessions) {
-      if (s.parentId && !roots.some(r => r.id === s.parentId)) ordered.push({ s, isChild: true });
-    }
-
-    $('#sessionList').innerHTML = ordered.map(({ s, isChild }) => {
-      const hm = state.harnesses[s.harness] || { short: s.harness, color: '#7c5cff' };
-      const active = s.id === state.activeId;
-      return `<div class="session-item${active ? ' active' : ''}${isChild ? ' child' : ''}" data-id="${esc(s.id)}">
-        <span class="h-dot${s.status === 'running' ? ' running' : ''}" style="background:${hm.color}"></span>
-        <div class="session-meta">
-          <div class="session-title">${esc(s.title)}</div>
-          <div class="session-sub"><span>${esc(hm.short)}</span><span>· ${s.status === 'running' ? '运行中…' : `${s.messages.length} 条`}</span></div>
-        </div>
-        <button type="button" class="del-session" data-del="${esc(s.id)}" title="删除会话">×</button>
-      </div>`;
-    }).join('') || `<div style="padding:18px 8px;text-align:center;color:var(--muted);font-size:11px">点击上方「＋ 新建会话」开始</div>`;
-  }
-
-  function renderMain() {
-    const s = activeSession();
-    const msgHost = $('#messages');
-    if (!s) {
-      $('#activeTitle').textContent = 'AntigravityHost';
-      $('#activeHarnessChip').textContent = 'AGY';
-      $('#activeHarnessChip').style.background = '#7c5cff';
-      $('#stopBtn').style.display = 'none';
-      msgHost.innerHTML = `<div class="welcome">
-        <h2>✦ One Host for Antigravity & Your Agent Team</h2>
-        <p>主会话跑你最爱的 <strong>Antigravity (agy)</strong>，输入框直接敲 <code>#claude</code> / <code>#codex</code> / <code>#grok</code> 并行派单，或手机扫码远程遥控。</p>
-        <div class="quick-prompts">
-          <button type="button" data-sample="梳理当前工作区的核心架构并给出 3 个高价值优化建议">分析当前工作区</button>
-          <button type="button" data-sample="#claude #codex 并行评审最新代码改动并检查边界问题">#claude #codex 并行评审</button>
-          <button type="button" data-sample="#grok 调研 2026 MCP Streamable HTTP 最佳实践">#grok 调研趋势</button>
-        </div>
-      </div>`;
-      return;
-    }
-
-    const hm = state.harnesses[s.harness] || { label: s.harness, short: s.harness, color: '#7c5cff' };
-    $('#activeTitle').textContent = s.title;
-    $('#activeHarnessChip').textContent = hm.short;
-    $('#activeHarnessChip').style.background = hm.color;
-    $('#effortSelect').value = s.effort || 'high';
-    $('#modeSelect').value = s.mode || 'auto';
-    $('#stopBtn').style.display = s.status === 'running' ? 'inline-flex' : 'none';
-
-    if (!s.messages.length) {
-      msgHost.innerHTML = `<div class="welcome">
-        <h2>${esc(hm.label)} 会话已就绪</h2>
-        <p>工作区：<code>${esc(s.workspace)}</code><br>直接输入指令，或敲 <code>#</code> 派生并行子会话给其他 Agent。</p>
-        <div class="quick-prompts">
-          <button type="button" data-sample="总结当前项目目录结构和下一步优先级">总结项目结构</button>
-          <button type="button" data-sample="#claude 帮我检查最近的提交是否有潜在风险">#claude 审改动</button>
-        </div>
-      </div>`;
-      return;
-    }
-
-    msgHost.innerHTML = s.messages.map(m => {
-      const mMeta = state.harnesses[m.harness] || hm;
-      const thoughtHtml = m.thoughts
-        ? `<details class="thought-box"><summary>💭 Reasoning / 思考过程</summary><div style="margin-top:5px;white-space:pre-wrap">${esc(m.thoughts)}</div></details>`
-        : '';
-      const toolsHtml = m.tools?.length
-        ? `<div class="tool-row">${m.tools.map(t => `<span class="tool-pill"><span class="ok">⚡</span>${esc(t.name)}${t.summary ? ` · ${esc(t.summary.slice(0, 32))}` : ''}</span>`).join('')}</div>`
-        : '';
-      return `<article class="msg ${m.role}" data-mid="${esc(m.id)}">
-        <div class="msg-head">
-          <strong>${m.role === 'user' ? '你' : esc(mMeta.label)}</strong>
-          <span>${m.status === 'running' ? '● 流式输出中…' : new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-        </div>
-        ${thoughtHtml}
-        ${toolsHtml}
-        <div class="msg-body">${renderMarkdown(m.content || (m.status === 'running' ? '思考中…' : ''))}</div>
-      </article>`;
-    }).join('');
-    msgHost.scrollTop = msgHost.scrollHeight;
-  }
-
-  function renderInspector() {
-    const b = state.bootstrap;
-    if (!b) return;
-    $('#hostModeLabel').textContent = b.hostMode === 'lan' ? 'LAN + Local' : 'Loopback';
-
-    $('#harnessChips').innerHTML = Object.values(state.harnesses)
-      .filter(h => h.id !== 'demo')
-      .map(h => `<span class="chip${h.installed ? ' ok' : ''}" title="${esc(h.path || '未安装')}">${h.installed ? '✓' : '○'} ${esc(h.short)}</span>`)
-      .join('');
-
-    const plugins = b.agy?.plugins || [];
-    $('#pluginCount').textContent = String(plugins.length);
-    $('#pluginList').innerHTML = plugins.length
-      ? plugins.map(p => `<div style="display:flex;justify-content:space-between;gap:6px"><strong>${esc(p.name)}</strong><span style="color:var(--muted)">${esc(p.components || p.version)}</span></div>`).join('')
-      : `<span style="color:var(--muted)">未检测到 agy 插件</span>`;
-
-    const mcps = b.agy?.mcpServers || [];
-    $('#mcpCount').textContent = String(mcps.length);
-    $('#mcpList').innerHTML = mcps.length
-      ? mcps.map(m => `<span class="chip ok">🔌 ${esc(m)}</span>`).join('')
-      : `<span style="color:var(--muted);font-size:11px">暂无已配置 MCP</span>`;
-
-    renderGit(b.git);
-    renderDonePanel();
-  }
-
-  function renderGit(git) {
-    if (!git || !git.isRepo) {
-      $('#gitBranch').textContent = '非 Git 目录';
-      $('#gitFiles').innerHTML = `<span style="color:var(--muted);font-size:11px">当前工作区未初始化 Git</span>`;
-      $('#gitDiffStat').textContent = '';
-      return;
-    }
-    $('#gitBranch').textContent = `⎇ ${git.branch}`;
-    $('#gitFiles').innerHTML = git.changed?.length
-      ? git.changed.slice(0, 18).map(l => `<div class="git-line">${esc(l)}</div>`).join('')
-      : `<span style="color:var(--green);font-size:11px">✓ 工作树干净</span>`;
-    $('#gitDiffStat').textContent = git.diffStat || '';
-  }
-
-  function renderDonePanel() {
-    if (!state.doneConnected) {
-      $('#doneStatus').textContent = state.doneError || '启动桌面 D-one Agent 即可自动同步任务并打勾 ✓';
-      $('#doneTaskList').innerHTML = '';
-      return;
-    }
-    $('#doneStatus').textContent = `已连接 D-one MCP · 共 ${state.doneTasks.length} 条任务（完成后自动打勾 ✓）`;
-    $('#doneTaskList').innerHTML = state.doneTasks.slice(0, 12).map(t => `
-      <div class="done-task${t.done ? ' done' : ''}">
-        <span>${t.done ? '✓' : '○'}</span>
-        <span class="done-task-text" title="${esc(t.text)}">${esc(t.text)}</span>
-        ${t.done ? '' : `<button type="button" class="done-run-btn" data-done-id="${esc(t.id)}" data-done-text="${esc(t.text)}">▶ 领单</button>`}
-      </div>
-    `).join('') || `<div style="color:var(--muted);font-size:11px">D-one 清单为空</div>`;
-  }
-
-  async function refreshDone() {
-    try {
-      const res = await api('/api/done/tasks');
-      state.doneConnected = Boolean(res.ok);
-      state.doneTasks = res.ok ? (res.data?.tasks || []) : [];
-      state.doneError = res.ok ? '' : (res.error || '未连接 D-one');
-    } catch (e) {
-      state.doneConnected = false;
-      state.doneError = e.message;
-    }
-    renderDonePanel();
-  }
-
-  function renderHashMenu(query) {
-    const menu = $('#hashMenu');
-    const items = Object.values(state.harnesses).filter(h => h.id !== 'demo' && (!query || h.id.includes(query) || h.short.toLowerCase().includes(query)));
-    if (!items.length) { menu.classList.remove('open'); return; }
-    menu.innerHTML = items.map(h => `
-      <button type="button" class="hash-opt" data-hash="#${h.id}">
-        <span><strong style="color:${h.color}">#${h.id}</strong> · ${esc(h.label)}</span>
-        <small class="${h.installed ? 'ready' : ''}">${h.installed ? '✓ 就绪' : '未装 CLI'}</small>
-      </button>
-    `).join('');
-    menu.classList.add('open');
-  }
-
-  function connectSSE() {
-    const tok = authToken();
-    const es = new EventSource(`/api/events${tok ? `?token=${encodeURIComponent(tok)}` : ''}`);
-    es.addEventListener('session_created', e => {
-      const { session } = JSON.parse(e.data);
-      if (!state.sessions.some(x => x.id === session.id)) state.sessions.unshift(session);
-      renderSidebar();
-    });
-    es.addEventListener('session_updated', e => {
-      const { session } = JSON.parse(e.data);
-      const idx = state.sessions.findIndex(x => x.id === session.id);
-      if (idx >= 0) state.sessions[idx] = session;
-      else state.sessions.unshift(session);
-      renderSidebar();
-      if (session.id === state.activeId) renderMain();
-    });
-    es.addEventListener('message_delta', e => {
-      const { sessionId, messageId, text } = JSON.parse(e.data);
-      const s = state.sessions.find(x => x.id === sessionId);
-      const m = s?.messages.find(x => x.id === messageId);
-      if (m) { m.content += text; if (sessionId === state.activeId) renderMain(); }
-    });
-    es.addEventListener('thought_delta', e => {
-      const { sessionId, messageId, text } = JSON.parse(e.data);
-      const s = state.sessions.find(x => x.id === sessionId);
-      const m = s?.messages.find(x => x.id === messageId);
-      if (m) { m.thoughts += text; if (sessionId === state.activeId) renderMain(); }
-    });
-    es.addEventListener('tool_event', e => {
-      const { sessionId, messageId, tool } = JSON.parse(e.data);
-      const s = state.sessions.find(x => x.id === sessionId);
-      const m = s?.messages.find(x => x.id === messageId);
-      if (m) { m.tools.push(tool); if (sessionId === state.activeId) renderMain(); }
-    });
-    es.addEventListener('session_done', e => {
-      const { session } = JSON.parse(e.data);
-      const idx = state.sessions.findIndex(x => x.id === session.id);
-      if (idx >= 0) state.sessions[idx] = session;
-      renderSidebar();
-      if (session.id === state.activeId) renderMain();
-    });
-    es.addEventListener('done_synced', () => refreshDone());
-    es.addEventListener('session_deleted', e => {
-      const { id } = JSON.parse(e.data);
-      state.sessions = state.sessions.filter(s => s.id !== id && s.parentId !== id);
-      if (state.activeId === id) state.activeId = state.sessions[0]?.id || null;
-      renderSidebar();
-      renderMain();
-    });
-  }
-
-  async function sendPrompt(rawText) {
-    const text = String(rawText || '').trim();
-    if (!text) return;
-    let s = activeSession();
-    if (!s) {
-      const created = await api('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({
-          harness: $('#newHarnessSelect').value,
-          effort: $('#effortSelect').value,
-          mode: $('#modeSelect').value,
-        }),
-      });
-      s = created.session;
-      if (!state.sessions.some(x => x.id === s.id)) state.sessions.unshift(s);
-      state.activeId = s.id;
-    }
-    $('#promptInput').value = '';
-    $('#hashMenu').classList.remove('open');
-    const res = await api(`/api/sessions/${s.id}/prompt`, {
-      method: 'POST',
-      body: JSON.stringify({
-        prompt: text,
-        effort: $('#effortSelect').value,
-        mode: $('#modeSelect').value,
-      }),
-    });
-    if (res.delegated && res.children?.length === 1) {
-      state.activeId = res.children[0].id;
-    }
-    renderSidebar();
-    renderMain();
-  }
-
-  // Event bindings
-  $('#newSessionBtn').onclick = async () => {
-    const created = await api('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify({
-        harness: $('#newHarnessSelect').value,
-        effort: $('#effortSelect').value,
-        mode: $('#modeSelect').value,
-      }),
-    });
-    if (!state.sessions.some(x => x.id === created.session.id)) state.sessions.unshift(created.session);
-    state.activeId = created.session.id;
-    $('#sidebar').classList.remove('open');
-    renderSidebar();
-    renderMain();
-    $('#promptInput').focus();
-  };
-
-  $('#sessionList').onclick = async e => {
-    const delBtn = e.target.closest('[data-del]');
-    if (delBtn) {
-      e.stopPropagation();
-      await api(`/api/sessions/${delBtn.dataset.del}`, { method: 'DELETE' });
-      return;
-    }
-    const item = e.target.closest('.session-item');
-    if (!item) return;
-    state.activeId = item.dataset.id;
-    $('#sidebar').classList.remove('open');
-    renderSidebar();
-    renderMain();
-  };
-
-  $('#messages').onclick = e => {
-    const btn = e.target.closest('[data-sample]');
-    if (btn) sendPrompt(btn.dataset.sample);
-  };
-
-  $('#composerForm').onsubmit = e => {
-    e.preventDefault();
-    sendPrompt($('#promptInput').value);
-  };
-
-  $('#promptInput').oninput = e => {
-    const val = e.target.value;
-    const m = val.match(/(?:^|\s)#([a-z0-9-]*)$/i);
-    if (m) renderHashMenu(m[1].toLowerCase());
-    else $('#hashMenu').classList.remove('open');
-  };
-
-  $('#promptInput').onkeydown = e => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendPrompt($('#promptInput').value);
-    }
-    if (e.key === 'Escape') $('#hashMenu').classList.remove('open');
-  };
-
-  $('#hashMenu').onclick = e => {
-    const opt = e.target.closest('[data-hash]');
-    if (!opt) return;
-    const inp = $('#promptInput');
-    inp.value = inp.value.replace(/(^|\s)#[a-z0-9-]*$/i, `$1${opt.dataset.hash} `);
-    $('#hashMenu').classList.remove('open');
-    inp.focus();
-  };
-
-  $('#stopBtn').onclick = async () => {
-    if (!state.activeId) return;
-    await api(`/api/sessions/${state.activeId}/stop`, { method: 'POST' });
-  };
-
-  $('#handoffSelect').onchange = async e => {
-    const target = e.target.value;
-    e.target.value = '';
-    if (!target || !state.activeId) return;
-    const note = window.prompt(`交接上下文给 ${target.toUpperCase()}（可选补充指令）：`, '') ?? '';
-    const res = await api(`/api/sessions/${state.activeId}/handoff`, {
-      method: 'POST',
-      body: JSON.stringify({ targetHarness: target, note }),
-    });
-    state.activeId = res.session.id;
-    renderSidebar();
-    renderMain();
-  };
-
-  $('#switchWsBtn').onclick = async () => {
-    const next = window.prompt('输入本地工作区绝对路径：', state.bootstrap?.activeWorkspace || '');
-    if (!next) return;
-    try {
-      const res = await api('/api/workspaces', { method: 'POST', body: JSON.stringify({ path: next.trim() }) });
-      state.bootstrap.activeWorkspace = res.activeWorkspace;
-      state.bootstrap.git = res.git;
-      renderSidebar();
-      renderGit(res.git);
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  document.querySelectorAll('.tabs button').forEach(btn => {
-    btn.onclick = () => {
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === `pane-${btn.dataset.tab}`));
-      if (btn.dataset.tab === 'done') refreshDone();
-    };
+  sidebar();
+  if (state.activeId === id) renderThread(false);
+}
+async function createSession(settings = {}) {
+  if (!state.boot) throw new Error('Waiting for the host to connect.');
+  const res = await api('/api/sessions', 'POST', {
+    workspace: currentWorkspace(), harness: $('#harnessSelect').value || defaults.harness,
+    effort: $('#effortSelect').value, mode: $('#modeSelect').value,
+    sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true', ...settings,
   });
+  openSession(res.session);
+  return res.session;
+}
+async function newSession() {
+  await createSession();
+  input.focus();
+}
+async function switchWorkspace(path) {
+  const res = await api('/api/workspaces', 'POST', { path });
+  state.workspaces = res.workspaces;
+  const recent = state.sessions.filter(s => s.workspace === res.activeWorkspace).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  chooseSession(recent?.id || null, null, res.activeWorkspace);
+}
+function closePopovers() {
+  $('#hashMenu').hidden = true;
+  $('#threadMenu').hidden = true;
+  $('#threadMenuBtn').setAttribute('aria-expanded', 'false');
+}
 
-  $('#refreshGitBtn').onclick = async () => renderGit(await api('/api/git'));
-  $('#refreshDoneBtn').onclick = refreshDone;
-  $('#doneTaskList').onclick = async e => {
-    const btn = e.target.closest('[data-done-id]');
-    if (!btn) return;
-    const res = await api('/api/done/run', {
-      method: 'POST',
-      body: JSON.stringify({ taskId: btn.dataset.doneId, text: btn.dataset.doneText, harness: $('#newHarnessSelect').value }),
-    });
-    state.activeId = res.session.id;
-    $('#inspector').classList.remove('open');
-    renderSidebar();
-    renderMain();
+function syncDrawer() {
+  for (const [id, toggle] of [['sidebar', 'openSidebarBtn'], ['inspector', 'openInspectorBtn']]) {
+    const el = $('#' + id), open = activeDrawer === id;
+    el.classList.toggle('open', open);
+    el.inert = narrow.matches && !open;
+    $('#' + toggle).setAttribute('aria-expanded', String(open));
+    if (open) { el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); }
+    else { el.removeAttribute('role'); el.removeAttribute('aria-modal'); }
+  }
+  $('#drawerScrim').hidden = !activeDrawer;
+  $('#main').inert = Boolean(activeDrawer);
+  $('.appbar').inert = Boolean(activeDrawer);
+}
+function closeDrawer() {
+  const old = activeDrawer;
+  activeDrawer = '';
+  syncDrawer();
+  if (old) drawerOpener?.focus({ preventScroll: true });
+}
+function openDrawer(id) {
+  drawerOpener = document.activeElement;
+  activeDrawer = id;
+  closePopovers();
+  syncDrawer();
+  $('#' + id).querySelector('[data-close-drawer]').focus();
+  if (id === 'inspector') inspector.select(activeTab());
+}
+$('#openSidebarBtn').onclick = () => openDrawer('sidebar');
+$('#openInspectorBtn').onclick = () => openDrawer('inspector');
+$('#drawerScrim').onclick = closeDrawer;
+document.querySelectorAll('[data-close-drawer]').forEach(btn => btn.onclick = closeDrawer);
+narrow.addEventListener('change', closeDrawer);
+
+function preferences() {
+  document.querySelectorAll('[data-view-choice]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.viewChoice === root.dataset.view)));
+  const paper = root.dataset.theme === 'paper';
+  $('#themeBtn').title = paper ? 'Switch to dark theme' : 'Switch to Warm Paper';
+  $('#surfaceLabel').textContent = root.dataset.surface === 'mica' ? 'Mica Floating' : 'Flat';
+  $('#surfaceBtn').setAttribute('aria-pressed', String(root.dataset.surface === 'mica'));
+  document.querySelector('meta[name=theme-color]').content = paper ? '#f3f0e9' : root.dataset.view === 'native' ? '#101012' : '#12131b';
+}
+function setView(view = root.dataset.view === 'studio' ? 'native' : 'studio') {
+  root.dataset.view = view;
+  savePref('view', view);
+  preferences();
+  sidebar();
+  if (!active()) $('#activeTitle').textContent = view === 'native' ? 'New conversation' : 'New session';
+  timeline.markTurn();
+  inspector.select(activeTab());
+}
+function toggleTheme() {
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'paper' : 'dark';
+  savePref('theme', root.dataset.theme);
+  preferences();
+}
+function toggleSurface() {
+  root.dataset.surface = root.dataset.surface === 'flat' ? 'mica' : 'flat';
+  savePref('surface', root.dataset.surface);
+  preferences();
+}
+function selectTab(tab) {
+  savePref('tab_' + root.dataset.view, tab);
+  inspector.select(tab);
+}
+for (const btn of $('.tabs').children) {
+  btn.onclick = () => selectTab(btn.dataset.tab);
+  btn.onkeydown = e => {
+    if (!['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
+    e.preventDefault();
+    const tabs = [...$('.tabs').children];
+    const next = tabs[(tabs.indexOf(btn) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+    next.focus();
+    next.click();
   };
+}
 
-  $('#qrBtn').onclick = () => {
-    if (!state.bootstrap) return;
-    $('#qrBox').innerHTML = state.bootstrap.qrSvg || '';
-    $('#lanUrlBox').textContent = state.bootstrap.lanUrl || state.bootstrap.localUrl;
-    $('#qrModal').classList.add('open');
+function formDialog({ title, label, value = '', submit, note = '', selection = null }, onSubmit) {
+  closePopovers();
+  $('#editTitle').textContent = title;
+  $('#editLabel').hidden = !label;
+  $('#editLabel span').textContent = label || '';
+  $('#editInput').value = value;
+  $('#editSubmit').textContent = submit;
+  $('#editNote').textContent = note;
+  $('#editNote').hidden = !note;
+  $('#selectLabel').hidden = selection === null;
+  if (selection !== null) $('#editSelect').value = selection;
+  editAction = onSubmit;
+  $('#editDialog').showModal();
+  if (label) { $('#editInput').focus(); $('#editInput').select(); }
+}
+$('#editForm').onsubmit = guarded(async e => {
+  e.preventDefault();
+  const button = $('#editSubmit');
+  button.disabled = true;
+  try {
+    await editAction($('#editInput').value.trim(), $('#editSelect').value);
+    $('#editDialog').close();
+  } finally { button.disabled = false; }
+});
+function handoff(target) {
+  const s = active();
+  if (!s) return;
+  formDialog({ title: 'Handoff to harness', label: 'Additional instructions (optional)', submit: 'Start handoff', selection: target || (s.harness === 'claude' ? 'agy' : 'claude') }, async (note, targetHarness) => {
+    const res = await api('/api/sessions/' + s.id + '/handoff', 'POST', { targetHarness, note });
+    openSession(res.session);
+  });
+}
+function showQr() {
+  if (!state.boot) return;
+  const available = state.boot.lanIps?.length;
+  $('#qrHint').textContent = !available ? 'Connect the host to a local network to pair a device.' :
+    state.boot.hostMode === 'lan' ? 'Scan on a device connected to the same network.' : 'Restart this host with --lan, then scan on the same network.';
+  $('#qrBox').innerHTML = available ? state.boot.qrSvg : '';
+  $('#lanUrlBox').textContent = available ? state.boot.lanUrl : '';
+  $('#copyLanBtn').hidden = !available;
+  $('#qrModal').showModal();
+}
+$('#copyLanBtn').onclick = guarded(() => copyText($('#lanUrlBox').textContent));
+document.querySelectorAll('dialog').forEach(dialog => {
+  dialog.addEventListener('click', e => {
+    if (e.target.closest('[data-dismiss]') || e.target === dialog && !pointInside(e, dialog)) dialog.close();
+  });
+});
+function pointInside(event, el) {
+  const r = el.getBoundingClientRect();
+  return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+}
+
+function insertHarness(id) {
+  const text = input.value.replace(/(?:^|\s)#[\w-]*$/, '').trimStart();
+  const directive = '#' + id;
+  const leading = text.match(/^(?:#[\w-]+\s*)+/)?.[0].trim() || '';
+  const tags = new Set(leading.split(/\s+/).filter(Boolean));
+  tags.add(directive);
+  input.value = [...tags].join(' ') + ' ' + text.slice(leading.length).trimStart();
+  rememberDraft();
+  closePopovers();
+  syncComposer();
+  input.focus();
+}
+function hashMenu(filter = '') {
+  const items = Object.values(state.harnesses).filter(h => (h.id + ' ' + h.label).toLowerCase().includes(filter.toLowerCase()));
+  $('#hashMenu').innerHTML = items.map(h => `<button type="button" data-hash="${esc(h.id)}"><strong>#${esc(h.id)}</strong><span>${esc(h.label)}</span></button>`).join('');
+  $('#hashMenu').hidden = !items.length;
+}
+$('#hashBtn').onclick = () => { if ($('#hashMenu').hidden) hashMenu(); else closePopovers(); };
+$('#hashMenu').onclick = e => {
+  const btn = e.target.closest('[data-hash]');
+  if (btn) insertHarness(btn.dataset.hash);
+};
+input.oninput = () => {
+  const match = input.value.match(/(?:^|\s)#([\w-]*)$/);
+  if (match) hashMenu(match[1]); else $('#hashMenu').hidden = true;
+  rememberDraft();
+  syncSendButton();
+};
+input.onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    $('#composerForm').requestSubmit();
+  } else if (e.key === 'ArrowDown' && !$('#hashMenu').hidden) {
+    e.preventDefault();
+    $('#hashMenu button')?.focus();
+  }
+};
+async function send(raw, sample = false) {
+  const text = raw.trim();
+  if (!text || sending || active()?.status === 'running' || !state.boot) return;
+  const initialKey = draftKey();
+  const settings = {
+    harness: $('#harnessSelect').value, effort: $('#effortSelect').value,
+    mode: $('#modeSelect').value, sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true',
   };
-  $('#closeQrBtn').onclick = () => $('#qrModal').classList.remove('open');
-  $('#copyLanBtn').onclick = () => {
-    const txt = $('#lanUrlBox').textContent;
-    navigator.clipboard?.writeText(txt);
-    $('#copyLanBtn').textContent = '已复制 ✓';
-    setTimeout(() => { $('#copyLanBtn').textContent = '复制配对链接'; }, 1500);
-  };
+  sending = true;
+  syncComposer();
+  let s = active();
+  try {
+    if (!s) {
+      s = await createSession(settings);
+      if (!sample) { input.value = raw; rememberDraft(); }
+    }
+    $('#messages').scrollTop = $('#messages').scrollHeight;
+    await api('/api/sessions/' + s.id + '/prompt', 'POST', { prompt: text, ...settings });
+    harnessDrafts.delete(s.id);
+    if (!sample) {
+      if (sessionStorage.getItem('agy_draft_' + initialKey) === raw) sessionStorage.removeItem('agy_draft_' + initialKey);
+      if (active()?.id === s.id && input.value === raw) { input.value = ''; rememberDraft(); }
+    }
+    closePopovers();
+  } finally { sending = false; syncComposer(); }
+}
+$('#composerForm').onsubmit = guarded(e => { e.preventDefault(); return send(input.value); });
+$('#stopBtn').onclick = guarded(() => api('/api/sessions/' + state.activeId + '/stop', 'POST'));
+$('#messages').onclick = guarded(e => {
+  const sample = e.target.closest('[data-sample]'), jump = e.target.closest('[data-jump-thread]');
+  if (sample) return send(sample.dataset.sample, true);
+  if (jump) chooseSession(jump.dataset.jumpThread);
+});
+$('#turnButtons').onclick = e => { const btn = e.target.closest('[data-mid-link]'); if (btn) timeline.jump(btn.dataset.midLink); };
+$('#harnessSelect').onchange = e => {
+  const value = e.target.value, s = active();
+  if (s?.messages.length && value !== s.harness) { e.target.value = s.harness; handoff(value); }
+  else { harnessDrafts.set(draftKey(), value); if (!s) defaults.harness = value; syncComposer(); }
+};
+async function setOption(key, value) {
+  if (active()) {
+    try { await patchSession(state.activeId, { [key]: value }); }
+    finally { syncComposer(); }
+  } else { defaults[key] = value; syncComposer(); }
+}
+$('#modeSelect').onchange = guarded(e => setOption('mode', e.target.value));
+$('#effortSelect').onchange = guarded(e => setOption('effort', e.target.value));
+$('#sandboxBtn').onclick = guarded(() => setOption('sandbox', $('#sandboxBtn').getAttribute('aria-pressed') !== 'true'));
+$('#newSessionBtn').onclick = guarded(newSession);
+$('#switchWsBtn').onclick = () => formDialog({ title: 'Open workspace', label: 'Local directory', value: currentWorkspace(), submit: 'Open workspace' }, switchWorkspace);
+$('#sessionList').onclick = guarded(e => {
+  const fold = e.target.closest('[data-fold]'), pin = e.target.closest('[data-pin]'), link = e.target.closest('[data-session]');
+  if (fold) {
+    const key = fold.dataset.fold;
+    if (folded.has(key)) folded.delete(key); else folded.add(key);
+    savePref('folded', JSON.stringify([...folded]));
+    sidebar();
+    $('#sessionList').querySelector('[data-fold="' + CSS.escape(key) + '"]')?.focus();
+  } else if (pin) {
+    const s = state.sessions.find(s => s.id === pin.dataset.pin);
+    if (s) return patchSession(s.id, { pinned: !s.pinned });
+  } else if (link) chooseSession(link.dataset.session);
+});
+$('#threadMenuBtn').onclick = () => {
+  $('#threadMenu').hidden = !$('#threadMenu').hidden;
+  $('#threadMenuBtn').setAttribute('aria-expanded', String(!$('#threadMenu').hidden));
+};
+document.addEventListener('click', guarded(e => {
+  if (!e.target.closest('.menu-wrap')) { $('#threadMenu').hidden = true; $('#threadMenuBtn').setAttribute('aria-expanded', 'false'); }
+  if (!e.target.closest('.composer')) $('#hashMenu').hidden = true;
+  const action = e.target.closest('[data-action]')?.dataset.action;
+  if (!action) return;
+  closePopovers();
+  const s = active();
+  if (action === 'theme') toggleTheme();
+  if (action === 'qr') showQr();
+  if (action === 'handoff') handoff();
+  if (action === 'pin' && s) return patchSession(s.id, { pinned: !s.pinned });
+  if (action === 'rename' && s) formDialog({ title: 'Rename conversation', label: 'Title', value: s.title, submit: 'Save' }, title => patchSession(s.id, { title }));
+  if (action === 'delete' && s) formDialog({ title: 'Delete conversation?', note: 'This removes “' + s.title + '” and its child threads.', submit: 'Delete' }, () => api('/api/sessions/' + s.id, 'DELETE'));
+}));
 
-  $('#themeBtn').onclick = () => {
-    document.body.classList.toggle('theme-paper');
-    localStorage.setItem('agy_host_theme', document.body.classList.contains('theme-paper') ? 'paper' : 'dark');
-  };
-  if (localStorage.getItem('agy_host_theme') === 'paper') document.body.classList.add('theme-paper');
+const palette = createPalette(state, () => [
+  { label: 'New Session', glyph: 'plus', run: newSession },
+  { label: 'Switch UI Mode', detail: root.dataset.view === 'studio' ? 'Antigravity Native · Alt+V' : 'Studio · Alt+V', glyph: 'studio', run: () => setView() },
+  { label: 'Toggle Dark / Paper Theme', glyph: 'sun', run: toggleTheme },
+  { label: 'Toggle Flat / Mica Floating Surface', detail: 'Studio surface', glyph: 'layers', run: () => {
+    toggleSurface();
+    if (root.dataset.view !== 'studio') notify('Studio surface set to ' + $('#surfaceLabel').textContent);
+  } },
+  { label: 'Open QR Modal', detail: 'Pair a device', glyph: 'qr', run: showQr },
+], chooseSession, switchWorkspace, insertHarness);
+$('#paletteBtn').onclick = () => palette.open();
+$('#searchShortcut').textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
+$('#surfaceBtn').onclick = toggleSurface;
+$('#themeBtn').onclick = toggleTheme;
+$('#qrBtn').onclick = showQr;
+document.querySelectorAll('[data-view-choice]').forEach(btn => btn.onclick = () => setView(btn.dataset.viewChoice));
+document.addEventListener('keydown', e => {
+  if (e.isComposing || e.repeat) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if ($('#palette').open) $('#palette').close();
+    else if (!document.querySelector('dialog[open]')) { closeDrawer(); palette.open(); }
+  } else if (e.altKey && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
+    e.preventDefault(); setView();
+  } else if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+    closePopovers(); closeDrawer();
+  } else if (e.key === 'Tab' && activeDrawer && !document.querySelector('dialog[open]')) {
+    const buttons = [...$('#' + activeDrawer).querySelectorAll('button:not([disabled]), [tabindex="0"]')].filter(el => el.offsetParent && el.tabIndex >= 0);
+    const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
+    if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? buttons.at(-1) : buttons[0])?.focus(); }
+  }
+});
 
-  $('#openSidebarBtn').onclick = () => { $('#sidebar').classList.toggle('open'); $('#inspector').classList.remove('open'); };
-  $('#openInspectorBtn').onclick = () => { $('#inspector').classList.toggle('open'); $('#sidebar').classList.remove('open'); };
-
-  // Boot
-  (async () => {
-    const boot = await api('/api/bootstrap');
-    state.bootstrap = boot;
-    state.harnesses = boot.harnesses || {};
-    state.sessions = boot.sessions || [];
-    state.activeId = state.sessions[0]?.id || null;
-    if (boot.demo) $('#newHarnessSelect').value = 'agy';
-    renderSidebar();
-    renderMain();
-    renderInspector();
-    connectSSE();
-    refreshDone();
-  })();
-})();
+function connection(online) {
+  $('#connectionDot').classList.toggle('connected', online);
+  $('#connectionLabel').textContent = online ? state.demo ? 'Demo host' : state.boot?.hostMode === 'lan' ? 'LAN host' : 'Local host' : 'Reconnecting…';
+}
+function streamUpdate(sid, mid) {
+  if (sid !== state.activeId) return;
+  dirty.add(mid);
+  if (!frame) frame = requestAnimationFrame(() => {
+    frame = 0;
+    timeline.sync(active(), dirty);
+    dirty.clear();
+    inspector.renderArtifacts();
+  });
+}
+function connect() {
+  if (source) return;
+  const token = sessionStorage.getItem('agy_host_token');
+  source = new EventSource('/api/events' + (token ? '?' + new URLSearchParams({ token }) : ''));
+  const on = (event, fn) => source.addEventListener(event, e => fn(JSON.parse(e.data)));
+  source.onerror = () => connection(false);
+  on('ready', () => connection(true));
+  on('snapshot', data => {
+    state.sessions = data.sessions;
+    state.workspaces = data.workspaces;
+    if (state.activeId && !active()) chooseSession(state.sessions[0]?.id || null);
+    else { sidebar(); renderThread(); acknowledge(); }
+    inspector.runFinished(currentWorkspace());
+  });
+  on('workspaces_updated', data => { state.workspaces = data.workspaces; sidebar(); });
+  on('ecosystem_updated', ({ agy }) => {
+    state.boot.agy = agy;
+    if (activeTab() === 'ecosystem') inspector.select('ecosystem');
+  });
+  function update({ session, changedFields }) {
+    upsert(session);
+    sidebar();
+    if (session.id === state.activeId) { renderThread(!changedFields); acknowledge(); }
+  }
+  on('session_created', update);
+  on('session_updated', update);
+  on('session_done', data => { update(data); inspector.runFinished(data.session.workspace); });
+  for (const event of ['thought_delta', 'tool_event', 'message_delta']) on(event, data => {
+    const s = state.sessions.find(s => s.id === data.sessionId);
+    const m = s?.messages.at(-1)?.id === data.messageId ? s.messages.at(-1) : s?.messages.find(m => m.id === data.messageId);
+    if (!m) return;
+    if (event === 'tool_event') {
+      const tool = m.tools.find(t => t.id === data.tool.id);
+      if (tool) Object.assign(tool, data.tool); else m.tools.push(data.tool);
+    } else if (event === 'thought_delta') m.thoughts += data.text;
+    else m.content += data.text;
+    if (data.thoughtDurationMs != null) m.thoughtDurationMs = data.thoughtDurationMs;
+    streamUpdate(s.id, m.id);
+  });
+  on('session_deleted', ({ id, ids = [id] }) => {
+    state.sessions = state.sessions.filter(s => !ids.includes(s.id));
+    if (ids.includes(state.activeId)) chooseSession(state.sessions[0]?.id || null);
+    else { sidebar(); renderThread(); }
+  });
+  on('done_synced', inspector.taskSynced);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) acknowledge(); });
+async function boot() {
+  try {
+    const b = await api('/api/bootstrap');
+    Object.assign(state, { boot: b, demo: b.demo, workspace: b.activeWorkspace, workspaces: b.workspaces, sessions: b.sessions, harnesses: b.harnesses });
+    const saved = pref('session', null);
+    const initial = saved === '' ? null : state.sessions.find(s => s.id === saved) || state.sessions[0];
+    state.activeId = initial?.id || null;
+    if (initial) state.workspace = initial.workspace;
+    input.value = sessionStorage.getItem('agy_draft_' + draftKey()) || '';
+    const options = Object.values(state.harnesses).map(h => `<option value="${esc(h.id)}">${esc(h.short)}</option>`).join('');
+    $('#harnessSelect').innerHTML = $('#editSelect').innerHTML = options;
+    $('#version').textContent = 'v' + b.version;
+    preferences(); syncDrawer(); sidebar(); renderThread(); inspector.select(activeTab()); connect();
+  } catch (err) {
+    $('#connectionLabel').textContent = 'Host unavailable';
+    $('#entries').textContent = err.message;
+    setTimeout(boot, 5000);
+  }
+}
+preferences();
+syncDrawer();
+timeline.sync(null);
+syncComposer();
+void boot();
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});

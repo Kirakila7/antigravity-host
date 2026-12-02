@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildSearchPath, whichSync } from './discovery.js';
 import { HARNESS_META } from './delegation.js';
 
@@ -18,6 +19,27 @@ export function parseStreamJsonLine(line) {
   if (!obj || typeof obj !== 'object') return null;
 
   const convId = obj.conversation_id || obj.conversationId || obj.session_id || obj.sessionId || '';
+  if (obj.event === 'step_update' && obj.step_update) {
+    const step = obj.step_update;
+    const conversationId = step.conversation_id || convId;
+    if (step.step_type === 'tool') {
+      const info = step.tool_info || {};
+      const params = info.parameters || {};
+      return { type: 'tool', conversationId, tool: {
+        id: String(step.step_index), name: step.tool_name || info.name || 'tool',
+        status: info.error ? 'error' : step.state === 'DONE' ? 'done' : 'running',
+        summary: String(info.error?.message || params.TargetFile || params.AbsolutePath || params.CommandLine || '').slice(0, 160),
+        durationMs: Number.isFinite(step.duration_seconds) ? Math.round(step.duration_seconds * 1000) : null,
+      }};
+    }
+    if (step.text_delta && step.step_type === 'agent_response') return { type: 'delta', conversationId, text: step.text_delta };
+    return { type: 'meta', conversationId };
+  }
+  if (obj.event === 'result' && obj.result) {
+    const result = obj.result;
+    return { type: 'final', conversationId: result.conversation_id || convId, text: result.response || '',
+      error: result.status === 'ERROR' ? String(result.error || 'Agent run failed') : '' };
+  }
 
   // Thought / reasoning event
   if (obj.type === 'thought' || obj.type === 'thinking' || obj.thought) {
@@ -29,9 +51,11 @@ export function parseStreamJsonLine(line) {
     return {
       type: 'tool',
       tool: {
+        id: obj.tool_id || obj.tool_use_id || obj.id,
         name: String(obj.tool_name || obj.toolName || obj.name || 'tool'),
         status: String(obj.status || 'running'),
         summary: String(obj.summary || obj.command || '').slice(0, 120),
+        durationMs: obj.durationMs ?? obj.duration_ms ?? null,
       },
       conversationId: convId,
     };
@@ -147,43 +171,38 @@ export function startHarnessRun({
   let stderrBuf = '';
   let lineBuf = '';
   let aborted = false;
+  let resultError = '';
 
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
 
+  function acceptLine(line) {
+    const ev = parseStreamJsonLine(line);
+    if (!ev) {
+      if (line.trim() && !/^[IE]\d{4}\s/.test(line.trim())) {
+        fullText += line + '\n';
+        onDelta(line + '\n');
+      }
+      return;
+    }
+    if (ev.conversationId && ev.conversationId !== convId) {
+      convId = ev.conversationId;
+      onMeta({ conversationId: convId });
+    }
+    if (ev.error) resultError = ev.error;
+    if (ev.type === 'thought') { fullThoughts += ev.text; onThought(ev.text); }
+    else if (ev.type === 'tool') { tools.push(ev.tool); onTool(ev.tool); }
+    else if (ev.type === 'delta' || (ev.type === 'final' && !fullText)) {
+      fullText += ev.text;
+      onDelta(ev.text);
+    }
+  }
+
   child.stdout.on('data', chunk => {
     if (harness === 'agy') {
-      lineBuf += chunk;
-      let idx;
-      while ((idx = lineBuf.indexOf('\n')) !== -1) {
-        const line = lineBuf.slice(0, idx);
-        lineBuf = lineBuf.slice(idx + 1);
-        const ev = parseStreamJsonLine(line);
-        if (!ev) {
-          if (line.trim() && !/^[IE]\d{4}\s/.test(line.trim())) {
-            fullText += (fullText ? '\n' : '') + line;
-            onDelta(line + '\n');
-          }
-          continue;
-        }
-        if (ev.conversationId && !convId) {
-          convId = ev.conversationId;
-          onMeta({ conversationId: convId });
-        }
-        if (ev.type === 'thought' && ev.text) {
-          fullThoughts += ev.text;
-          onThought(ev.text);
-        } else if (ev.type === 'tool' && ev.tool) {
-          tools.push(ev.tool);
-          onTool(ev.tool);
-        } else if (ev.type === 'delta' && ev.text) {
-          fullText += ev.text;
-          onDelta(ev.text);
-        } else if (ev.type === 'final' && ev.text && !fullText) {
-          fullText = ev.text;
-          onDelta(ev.text);
-        }
-      }
+      const lines = (lineBuf + chunk).split('\n');
+      lineBuf = lines.pop();
+      for (const line of lines) acceptLine(line);
     } else {
       fullText += chunk;
       onDelta(chunk);
@@ -200,18 +219,14 @@ export function startHarnessRun({
       resolve({ ok: false, text: fullText, thoughts: fullThoughts, tools, conversationId: convId, error: err.message });
     });
     child.on('close', code => {
-      if (lineBuf.trim() && harness === 'agy') {
-        const ev = parseStreamJsonLine(lineBuf);
-        if (ev?.type === 'delta' && ev.text) { fullText += ev.text; onDelta(ev.text); }
-        else if (ev?.type === 'final' && ev.text && !fullText) { fullText = ev.text; onDelta(ev.text); }
-      }
+      if (lineBuf.trim() && harness === 'agy') acceptLine(lineBuf);
       if (aborted) {
         resolve({ ok: false, text: fullText, thoughts: fullThoughts, tools, conversationId: convId, error: '已手动停止运行' });
         return;
       }
-      if (code !== 0 && !fullText.trim()) {
-        const cleanErr = stderrBuf.trim().split('\n').slice(-4).join('\n') || `${meta.cli} exited with code ${code}`;
-        resolve({ ok: false, text: '', thoughts: fullThoughts, tools, conversationId: convId, error: cleanErr.slice(0, 400) });
+      if (code !== 0 || resultError) {
+        const cleanErr = resultError || stderrBuf.trim().split('\n').slice(-4).join('\n') || `${meta.cli} exited with code ${code}`;
+        resolve({ ok: false, text: fullText, thoughts: fullThoughts, tools, conversationId: convId, error: cleanErr.slice(0, 400) });
         return;
       }
       resolve({ ok: true, text: fullText.trim(), thoughts: fullThoughts.trim(), tools, conversationId: convId });
@@ -228,41 +243,46 @@ export function startHarnessRun({
 }
 
 function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta }) {
-  const meta = HARNESS_META[harness] || HARNESS_META.agy;
-  let aborted = false;
-  const timers = [];
-
-  const done = new Promise(resolve => {
-    const thought = `[${meta.label} Demo] 分析工作区 ${session.workspace} 与上下文，准备拆解任务…`;
-    const tool = { name: harness === 'agy' ? 'inspect_workspace' : `${meta.short.toLowerCase()}_exec`, status: 'done', summary: prompt.slice(0, 60) };
-    const chunks = [
-      `**${meta.label}** 已收到指令：\n> ${prompt.slice(0, 120)}\n\n`,
-      `1. 已定位当前工作区 \`${session.workspace}\`（Effort: \`${session.effort}\` · Mode: \`${session.mode}\`）。\n`,
-      `2. 你随时可以在输入框敲 \`#claude\` / \`#codex\` / \`#grok\` 派生并行子会话，或点上方 **Handoff →** 把上下文交给另一位 Agent。\n`,
-      `3. 若关闭 \`--demo\` 启动，AntigravityHost 将直接调用你本机已安装的 \`${meta.cli || 'agy'}\` CLI 真实执行。`,
-    ];
-
-    timers.push(setTimeout(() => { if (!aborted) onThought(thought); }, 180));
-    timers.push(setTimeout(() => { if (!aborted) onTool(tool); }, 420));
-
+  const controller = new AbortController();
+  const wait = ms => delay(ms, undefined, { signal: controller.signal });
+  const conversationId = session.externalConversationId || 'demo-' + session.id;
+  const done = (async () => {
+    const thoughts = 'Checking the session schema, tracing its update path, and preparing a regression check.';
+    const tools = [];
     let text = '';
-    chunks.forEach((c, idx) => {
-      timers.push(setTimeout(() => {
-        if (aborted) return;
-        text += c;
-        onDelta(c);
-        if (idx === chunks.length - 1) {
-          resolve({ ok: true, text, thoughts: thought, tools: [tool], conversationId: `demo-${Date.now()}` });
-        }
-      }, 680 + idx * 240));
-    });
-  });
-
-  return {
-    abort: () => {
-      aborted = true;
-      timers.forEach(clearTimeout);
-    },
-    done,
-  };
+    try {
+      await wait(80);
+      onThought(thoughts);
+      await wait(420);
+      for (const [name, summary, ms] of [
+        ['read_file', 'src/store.js', 180],
+        ['edit_file', 'src/store.js · session defaults', 260],
+        ['run_tests', 'node --test test/host.test.mjs', 330],
+      ]) {
+        const tool = { id: name, name, summary, status: 'running' };
+        onTool(tool);
+        const start = Date.now();
+        await wait(ms);
+        const result = { ...tool, status: 'done', durationMs: Date.now() - start };
+        tools.push(result);
+        onTool(result);
+      }
+      const subject = prompt.split('\n')[0].slice(0, 100);
+      for (const chunk of [
+        `Demo walkthrough for “${subject}”.\n\n`,
+        '## Implementation plan\n1. Read the saved session and keep existing fields.\n2. Add defaults for pin and unread state.\n3. Check the load and save round trip.\n\n',
+        '## Code summary\nThe session loader fills in missing flags before restoring saved values.\n\n',
+        '```js\nconst restoreSession = saved => ({\n  pinned: false,\n  unread: false,\n  ...saved,\n});\n```',
+      ]) {
+        await wait(110);
+        text += chunk;
+        onDelta(chunk);
+      }
+      return { ok: true, text, thoughts, tools, conversationId };
+    } catch (err) {
+      if (!controller.signal.aborted) throw err;
+      return { ok: false, stopped: true, text, thoughts, tools, conversationId, error: 'Run stopped.' };
+    }
+  })();
+  return { abort: () => controller.abort(), done };
 }

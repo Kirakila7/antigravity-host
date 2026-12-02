@@ -44,11 +44,13 @@ export async function callDoneMcpTool(toolName, args = {}, customConfig = {}) {
       return { ok: false, error: `D-one MCP HTTP ${resp.status}`, endpoint };
     }
     const json = await resp.json();
+    if (json.error) return { ok: false, error: json.error.message || 'D-one RPC error', endpoint };
     const content = json?.result?.content?.[0]?.text;
     if (json?.result?.isError) {
       return { ok: false, error: content || 'D-one tool error', endpoint };
     }
     const parsed = content ? JSON.parse(content) : {};
+    if (parsed?.ok === false) return { ok: false, error: parsed.error || 'D-one task update failed', endpoint };
     return { ok: true, data: parsed, endpoint };
   } catch (err) {
     return { ok: false, error: err?.message || 'D-one Agent 未运行或未开启 MCP', endpoint };

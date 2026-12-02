@@ -42,6 +42,12 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 
 ## Screenshots / 界面预览
 
+**v0.2.0 controls.** Click **Studio** or **Antigravity Native**, or press **Alt+V**, to switch views during a run. Both views share the conversation, draft and event stream. **⌘K / Ctrl+K** opens search for sessions, individual messages, workspaces, harnesses and actions.
+
+In Studio, pin a session, jump between turns, or open a finished child from its result card in the parent thread. In Native, expand a turn’s reasoning when available, copy a plan or snippet from **Artifacts**, or select a file in **Changes** to read its staged and working-tree diffs. The composer’s mode, effort and sandbox settings apply to the Antigravity CLI and are inherited by delegated sessions.
+
+The gallery below shows the earlier v0.1 interface.
+
 <table>
   <tr>
     <td width="50%">

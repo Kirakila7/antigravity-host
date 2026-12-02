@@ -1,10 +1,15 @@
 {
+  "id": "/",
   "name": "AntigravityHost",
   "short_name": "AGY Host",
-  "description": "One local Host for Google Antigravity (agy) + Claude Code, Codex, Grok, Muse, and D-one.",
+  "description": "Studio and Antigravity Native for your local agent sessions.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0d0f14",
-  "theme_color": "#7c5cff",
-  "icons": []
+  "background_color": "#12131b",
+  "theme_color": "#12131b",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
 }

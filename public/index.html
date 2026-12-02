@@ -1,169 +1,118 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en" data-view="studio" data-theme="dark" data-surface="flat">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#7c5cff">
-  <meta name="description" content="AntigravityHost — Zero-dependency local Multi-Agent Host for Google Antigravity (agy) with #claude #codex #grok parallel delegation, Handoff, Mobile QR PWA, and D-one MCP bridge.">
-  <meta property="og:title" content="AntigravityHost — Local Multi-Agent Host for Google Antigravity (agy)">
-  <meta property="og:description" content="Run Google Antigravity (agy) alongside Claude Code, Codex, Grok, Muse & DSH in one zero-dep Desktop/Mobile PWA & native macOS App.">
+  <meta name="theme-color" content="#12131b">
+  <meta name="description" content="A local agent workspace for Antigravity, Claude Code, Codex and your other harnesses.">
+  <meta property="og:title" content="AntigravityHost">
+  <meta property="og:description" content="One local host. Two interfaces. Parallel agents, live conversations and workspace changes.">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="manifest" href="/manifest.json">
-  <title>AntigravityHost — Multi-Agent Host for AGY</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <title>AntigravityHost</title>
+  <script>
+    for (const [key, values] of Object.entries({ view: ['studio','native'], theme: ['dark','paper'], surface: ['flat','mica'] })) {
+      const saved = localStorage.getItem('agy_host_' + key);
+      if (values.includes(saved)) document.documentElement.dataset[key] = saved;
+    }
+  </script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <div class="layout">
-    <!-- Left Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="brand-row">
-        <div class="brand">
-          <span class="brand-dot">✦</span>
-          <span>AntigravityHost</span>
-        </div>
-        <span class="badge-pill" id="modeBadge">v0.1</span>
-      </div>
-
-      <div class="ws-box">
-        <span>📁</span>
-        <span class="ws-path" id="wsPath" title="">—</span>
-        <button type="button" class="ghost-btn" id="switchWsBtn" style="height:22px;padding:0 6px;font-size:10px">切换</button>
-      </div>
-
-      <div class="new-session-row">
-        <button type="button" class="primary-btn" id="newSessionBtn">＋ 新建会话</button>
-        <select class="select-compact" id="newHarnessSelect" title="选择主引擎">
-          <option value="agy">AGY</option>
-          <option value="claude">Claude</option>
-          <option value="codex">Codex</option>
-          <option value="grok">Grok</option>
-          <option value="muse">Muse</option>
-          <option value="gemini">Gemini</option>
-          <option value="dsh">DSH</option>
-          <option value="demo">Demo</option>
-        </select>
-      </div>
-
-      <section class="session-list" id="sessionList"></section>
-
-      <div class="sidebar-footer">
-        <button type="button" class="ghost-btn" id="qrBtn" style="flex:1">📱 手机扫码</button>
-        <button type="button" class="ghost-btn" id="themeBtn" title="切换深色/暖纸主题">🌓</button>
-      </div>
-    </aside>
-
-    <!-- Center Chat Canvas -->
-    <main class="main">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" class="ghost-btn mobile-only" id="openSidebarBtn">☰</button>
-          <span class="harness-chip" id="activeHarnessChip" style="background:#7c5cff">AGY</span>
-          <span class="active-title" id="activeTitle">AntigravityHost</span>
-        </div>
-        <div class="topbar-controls">
-          <select id="effortSelect" class="hide-sm" title="Antigravity Reasoning Effort">
-            <option value="low">Effort: Low</option>
-            <option value="medium">Effort: Med</option>
-            <option value="high" selected>Effort: High</option>
-            <option value="xhigh">Effort: XHigh</option>
-            <option value="max">Effort: Max</option>
-          </select>
-          <select id="modeSelect" class="hide-sm" title="Antigravity Execution Mode">
-            <option value="auto">Mode: Auto</option>
-            <option value="accept-edits">Accept Edits</option>
-            <option value="plan">Plan Only</option>
-          </select>
-          <select id="handoffSelect" title="一键交接上下文给其他 Agent">
-            <option value="">Handoff →</option>
-            <option value="claude">→ Claude Code</option>
-            <option value="codex">→ OpenAI Codex</option>
-            <option value="grok">→ Grok Build</option>
-            <option value="muse">→ Muse Code</option>
-            <option value="agy">→ Antigravity</option>
-            <option value="dsh">→ DeepSeek DSH</option>
-          </select>
-          <button type="button" class="ghost-btn mobile-only" id="openInspectorBtn">⊞</button>
-        </div>
-      </header>
-
-      <section class="messages" id="messages"></section>
-
-      <footer class="composer-wrap">
-        <div class="hash-menu" id="hashMenu"></div>
-        <form class="composer" id="composerForm">
-          <textarea id="promptInput" rows="1" placeholder="给 Antigravity 发指令，或输入 #claude / #codex / #grok 派生并行子会话…"></textarea>
-          <button type="button" class="ghost-btn" id="stopBtn" style="display:none;color:var(--danger)">■ 停止</button>
-          <button type="submit" class="primary-btn" id="sendBtn" style="flex:0 0 68px;height:34px">发送 ↵</button>
-        </form>
-        <div class="composer-hint">
-          <span>支持 <code>#claude</code> <code>#codex</code> <code>#grok</code> <code>#muse</code> 并行派单</span>
-          <span class="hide-sm">Enter 发送 · Shift+Enter 换行</span>
-        </div>
-      </footer>
-    </main>
-
-    <!-- Right Inspector (AGY Ecosystem / Git / D-one MCP) -->
-    <aside class="inspector" id="inspector">
-      <nav class="tabs">
-        <button type="button" class="active" data-tab="agy">AGY 生态</button>
-        <button type="button" data-tab="git">Git 变更</button>
-        <button type="button" data-tab="done">D-one 便签</button>
-      </nav>
-
-      <section class="pane active" id="pane-agy">
-        <div class="card">
-          <div class="card-title"><span>本机已安装引擎</span><span id="hostModeLabel">Local</span></div>
-          <div class="chip-grid" id="harnessChips"></div>
-        </div>
-        <div class="card">
-          <div class="card-title"><span>Antigravity 插件</span><span id="pluginCount">0</span></div>
-          <div id="pluginList" style="display:flex;flex-direction:column;gap:5px;font-size:11px"></div>
-        </div>
-        <div class="card">
-          <div class="card-title"><span>已配置 MCP</span><span id="mcpCount">0</span></div>
-          <div class="chip-grid" id="mcpList"></div>
-        </div>
-      </section>
-
-      <section class="pane" id="pane-git">
-        <div class="card">
-          <div class="card-title">
-            <span id="gitBranch">Git 工作区</span>
-            <button type="button" class="ghost-btn" id="refreshGitBtn" style="height:22px;padding:0 7px;font-size:10px">刷新</button>
-          </div>
-          <div id="gitFiles" style="display:flex;flex-direction:column;gap:4px"></div>
-          <pre id="gitDiffStat" style="margin:4px 0 0;font:10px var(--mono);color:var(--muted);white-space:pre-wrap"></pre>
-        </div>
-      </section>
-
-      <section class="pane" id="pane-done">
-        <div class="card">
-          <div class="card-title">
-            <span>D-one Agent 桌面便签</span>
-            <button type="button" class="ghost-btn" id="refreshDoneBtn" style="height:22px;padding:0 7px;font-size:10px">同步</button>
-          </div>
-          <div id="doneStatus" style="font-size:10.5px;color:var(--muted)">连接 127.0.0.1:48920/mcp…</div>
-          <div id="doneTaskList" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-      </section>
-    </aside>
-  </div>
-
-  <!-- Mobile QR Pairing Modal -->
-  <div class="modal-backdrop" id="qrModal">
-    <div class="modal">
-      <strong style="font-size:15px">📱 手机 PWA 远程连线</strong>
-      <div style="font-size:11.5px;color:var(--muted)">同一 Wi-Fi 或 Tailscale 下扫码，即可在手机实时看进度、派 <code>#claude</code> / <code>#codex</code> 任务。</div>
-      <div class="qr-box" id="qrBox"></div>
-      <div class="mono-url" id="lanUrlBox"></div>
-      <div style="display:flex;gap:8px;width:100%">
-        <button type="button" class="ghost-btn" id="copyLanBtn" style="flex:1">复制配对链接</button>
-        <button type="button" class="primary-btn" id="closeQrBtn" style="flex:1;height:30px">关闭</button>
-      </div>
+  <header class="appbar">
+    <div class="brand"><img src="/mark.svg" width="28" height="28" alt=""><span>Antigravity<span class="brand-tail">Host</span></span></div>
+    <div class="view-switch" role="group" aria-label="Interface (Alt+V)">
+      <button data-view-choice="studio" title="Studio · Alt+V"><svg class="ico" aria-hidden="true"><use href="/icons.svg#studio"/></svg>Studio</button>
+      <button data-view-choice="native" title="Antigravity Native · Alt+V"><svg class="ico" aria-hidden="true"><use href="/icons.svg#native"/></svg><span><span class="wide-label">Antigravity </span>Native</span></button>
     </div>
+    <div class="app-actions">
+      <button id="paletteBtn" class="search-button" aria-label="Search commands and conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><span>Search</span><kbd id="searchShortcut">⌘ K</kbd></button>
+      <button class="icon-btn desktop" id="themeBtn" aria-label="Toggle theme" title="Toggle theme"><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg></button>
+      <button class="icon-btn desktop" id="qrBtn" aria-label="Pair a device" title="Pair a device"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg></button>
+    </div>
+  </header>
+  <div class="layout">
+    <button id="drawerScrim" aria-label="Close drawer" tabindex="-1" hidden></button>
+    <aside class="sidebar" id="sidebar" aria-labelledby="sidebarTitle">
+      <header class="panel-heading"><h2 id="sidebarTitle"><span class="studio-only">Sessions</span><span class="native-only">Conversations</span></h2><button class="icon-btn mobile" data-close-drawer aria-label="Close conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
+      <button id="switchWsBtn" class="workspace-switch" title="Select workspace"><svg class="ico" aria-hidden="true"><use href="/icons.svg#folder"/></svg><span id="wsPath" class="ellipsis">Select workspace</span><svg class="ico" aria-hidden="true"><use href="/icons.svg#down"/></svg></button>
+      <button class="new-session" id="newSessionBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span class="studio-only">New session</span><span class="native-only">New conversation</span></button>
+      <nav class="session-list" id="sessionList" aria-label="Session list"></nav>
+      <footer class="side-footer">
+        <div class="connection"><i class="live-dot" id="connectionDot"></i><span id="connectionLabel" role="status">Connecting…</span><span class="version" id="version"></span></div>
+        <div class="mobile footer-tools"><button data-action="theme"><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg>Theme</button><button data-action="qr"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg>Pair device</button></div>
+        <button class="surface-control studio-only" id="surfaceBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span>Surface</span><span id="surfaceLabel"></span></button>
+      </footer>
+    </aside>
+    <main class="main" id="main">
+      <header class="thread-head">
+        <button id="openSidebarBtn" class="icon-btn mobile" aria-label="Open conversations" aria-controls="sidebar" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#menu"/></svg></button>
+        <div class="thread-title"><span class="breadcrumb" id="threadWorkspace"></span><h1 id="activeTitle">New session</h1></div>
+        <span id="activeHarnessChip" class="harness-badge"></span>
+        <div class="menu-wrap">
+          <button id="threadMenuBtn" class="icon-btn" title="Conversation actions" aria-label="Conversation actions" aria-expanded="false" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#more"/></svg></button>
+          <div id="threadMenu" class="popover thread-menu" hidden>
+            <button data-action="rename"><svg class="ico" aria-hidden="true"><use href="/icons.svg#edit"/></svg>Rename</button><button data-action="pin"><svg class="ico" aria-hidden="true"><use href="/icons.svg#pin"/></svg><span id="threadPinText">Pin</span></button>
+            <button data-action="handoff"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button><button data-action="delete" class="danger">Delete conversation…</button>
+          </div>
+        </div>
+        <button id="openInspectorBtn" class="icon-btn mobile" aria-label="Open inspector" aria-controls="inspector" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg></button>
+      </header>
+      <nav id="turnNavigator" class="turn-nav studio-only" aria-label="Turn navigator" hidden><span><svg class="ico" aria-hidden="true"><use href="/icons.svg#turns"/></svg>Turns</span><div id="turnButtons"></div></nav>
+      <section class="messages" id="messages" aria-label="Agent timeline" tabindex="0"><div id="entries"></div></section>
+      <div class="composer-wrap">
+        <form class="composer" id="composerForm">
+          <div id="hashMenu" class="popover hash-menu" aria-label="Delegate to harness" hidden></div>
+          <textarea id="promptInput" rows="2" aria-label="Message" placeholder="Ask anything, or use # to delegate…"></textarea>
+          <div class="composer-tools">
+            <label class="select-control harness-control" title="Conversation harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg><select id="harnessSelect" aria-label="Harness"><option value="agy">Antigravity</option></select></label>
+            <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto">Auto</option><option value="accept-edits">Accept Edits</option><option value="plan">Plan</option></select></label>
+            <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select></label>
+            <button type="button" class="icon-btn" id="sandboxBtn" aria-label="Antigravity sandbox" aria-pressed="true" title="Antigravity CLI sandbox"><svg class="ico" aria-hidden="true"><use href="/icons.svg#lock"/></svg></button>
+            <button type="button" class="icon-btn" id="hashBtn" aria-label="Delegate to harness" title="Delegate to harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#hash"/></svg></button>
+            <button type="button" class="send-btn stop" id="stopBtn" aria-label="Stop run" title="Stop run" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#stop"/></svg></button>
+            <button type="submit" class="send-btn" id="sendBtn" aria-label="Send message" title="Send message"><svg class="ico" aria-hidden="true"><use href="/icons.svg#up"/></svg></button>
+          </div>
+        </form>
+        <div class="composer-hint"><span id="composerStatus">Antigravity</span><span><kbd>↵</kbd> Send <b>·</b> <kbd>⇧ ↵</kbd> New line</span></div>
+      </div>
+    </main>
+    <aside class="inspector" id="inspector" aria-labelledby="inspectorTitle">
+      <header class="panel-heading"><h2 id="inspectorTitle"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg>Inspector</h2><button class="icon-btn mobile" data-close-drawer aria-label="Close inspector"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
+      <div class="tabs" role="tablist" aria-label="Inspector tabs">
+        <button role="tab" data-tab="artifacts" id="tab-artifacts" aria-controls="pane-artifacts">Artifacts</button>
+        <button role="tab" data-tab="changes" id="tab-changes" aria-controls="pane-changes">Changes</button>
+        <button role="tab" data-tab="ecosystem" id="tab-ecosystem" aria-controls="pane-ecosystem">Ecosystem</button>
+        <button role="tab" data-tab="done" id="tab-done" aria-controls="pane-done">D-one</button>
+      </div>
+      <section class="pane" role="tabpanel" id="pane-artifacts" aria-labelledby="tab-artifacts" hidden></section>
+      <section class="pane" role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden>
+        <div class="section-head"><h3 id="gitBranch">Changes</h3><button id="refreshGitBtn" class="icon-btn" aria-label="Refresh changes"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <div id="gitFiles"></div><div id="diffViewer"></div>
+      </section>
+      <section class="pane" role="tabpanel" id="pane-ecosystem" aria-labelledby="tab-ecosystem" hidden></section>
+      <section class="pane" role="tabpanel" id="pane-done" aria-labelledby="tab-done" hidden>
+        <div class="section-head"><h3>D-one Tasks</h3><button id="refreshDoneBtn" class="icon-btn" aria-label="Refresh tasks"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <p id="doneStatus"></p><div id="doneTaskList"></div>
+      </section>
+    </aside>
   </div>
-
-  <script src="/app.js"></script>
+  <dialog id="palette" aria-label="Command palette">
+    <div class="palette-input"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><input id="paletteQuery" role="combobox" aria-label="Search" aria-autocomplete="list" aria-expanded="true" aria-controls="paletteList" placeholder="Search sessions, messages, #harnesses, actions…" autocomplete="off"><button data-dismiss aria-label="Close palette"><kbd>esc</kbd></button></div>
+    <div id="paletteList" role="listbox"></div>
+    <div class="palette-hint"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span></div>
+  </dialog>
+  <dialog class="form-dialog" id="qrModal" aria-labelledby="qrTitle">
+    <div class="section-head"><h2 id="qrTitle">Pair a device</h2><button class="icon-btn" data-dismiss aria-label="Close"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <p id="qrHint"></p><div id="qrBox"></div><code id="lanUrlBox"></code><button class="primary" id="copyLanBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#copy"/></svg>Copy pairing link</button>
+  </dialog>
+  <dialog class="form-dialog" id="editDialog" aria-labelledby="editTitle">
+    <form id="editForm"><h2 id="editTitle"></h2><label id="selectLabel" hidden>Harness<select id="editSelect"></select></label><label id="editLabel"><span></span><input id="editInput" autocomplete="off"></label><p id="editNote" hidden></p><div class="dialog-actions"><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit" id="editSubmit">Save</button></div></form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

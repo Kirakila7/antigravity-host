@@ -186,29 +186,7 @@ export async function discoverAgyEcosystem({ maxWaitMs = 2500, force = false } =
   return _agyInflight;
 }
 
-export async function inspectGitWorkspace(workspace) {
-  if (!workspace || !fs.existsSync(workspace)) {
-    return { isRepo: false, branch: '', changed: [], diffStat: '' };
-  }
-  const gitBin = whichSync('git') || '/usr/bin/git';
-  const branchRes = await runQuick(gitBin, ['rev-parse', '--abbrev-ref', 'HEAD'], 3000, workspace);
-  if (!branchRes.ok) return { isRepo: false, branch: '', changed: [], diffStat: '' };
-  const [stRes, diffRes] = await Promise.all([
-    runQuick(gitBin, ['-c', 'core.quotepath=false', 'status', '--short'], 3000, workspace),
-    runQuick(gitBin, ['-c', 'core.quotepath=false', 'diff', '--stat'], 3000, workspace),
-  ]);
-  const changed = stRes.stdout
-    .split('\n')
-    .map(l => l.trimEnd())
-    .filter(Boolean)
-    .slice(0, 40);
-  return {
-    isRepo: true,
-    branch: branchRes.stdout.trim(),
-    changed,
-    diffStat: diffRes.stdout.trim(),
-  };
-}
+export { inspectGitWorkspace } from './git.js';
 
 export function getLanAddresses() {
   const ifs = os.networkInterfaces();

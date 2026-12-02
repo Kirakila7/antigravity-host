@@ -4,7 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HostStore } from './store.js';
-import { startHarnessRun } from './adapters.js';
+import { createRunManager } from './runs.js';
+import { readGitDiff } from './git.js';
 import { parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
 import { discoverHarnesses, discoverAgyEcosystem, inspectGitWorkspace, getLanAddresses } from './discovery.js';
 import { callDoneMcpTool } from './done-bridge.js';
@@ -60,12 +61,13 @@ export async function createHostServer({
   demo = false,
 } = {}) {
   const store = new HostStore(dataDir);
+  store.recoverInterruptedRuns();
   store.ensureWorkspace(workspace);
-  // Pre-warm AGY plugin & MCP discovery in the background so first /api/bootstrap is instant
+  // Warm discovery before binding; the UI can paint using the local configuration.
   discoverAgyEcosystem({ maxWaitMs: 0 }).catch(() => {});
 
   const sseClients = new Set();
-  const activeRuns = new Map(); // sessionId -> { abort() }
+  const claimingTasks = new Set();
 
   function broadcast(event, data) {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -74,84 +76,7 @@ export async function createHostServer({
     }
   }
 
-  function executeOnSession(session, promptText, { doneTaskId = '' } = {}) {
-    if (activeRuns.has(session.id)) {
-      activeRuns.get(session.id).abort();
-      activeRuns.delete(session.id);
-    }
-
-    const userMsg = store.appendMessage(session.id, { role: 'user', harness: session.harness, content: promptText });
-    const assistantMsg = store.appendMessage(session.id, {
-      role: 'assistant',
-      harness: session.harness,
-      content: '',
-      thoughts: '',
-      tools: [],
-      status: 'running',
-    });
-    store.updateSession(session.id, { status: 'running', ...(doneTaskId ? { doneTaskId } : {}) });
-    broadcast('session_updated', { session: store.getSession(session.id), userMsg, assistantMsg });
-
-    const run = startHarnessRun({
-      harness: session.harness,
-      prompt: promptText,
-      session,
-      forceDemo: demo,
-      onMeta: meta => {
-        if (meta.conversationId) {
-          store.updateSession(session.id, { externalConversationId: meta.conversationId });
-        }
-      },
-      onThought: text => {
-        assistantMsg.thoughts += text;
-        broadcast('thought_delta', { sessionId: session.id, messageId: assistantMsg.id, text });
-      },
-      onTool: tool => {
-        assistantMsg.tools.push(tool);
-        broadcast('tool_event', { sessionId: session.id, messageId: assistantMsg.id, tool });
-      },
-      onDelta: text => {
-        assistantMsg.content += text;
-        broadcast('message_delta', { sessionId: session.id, messageId: assistantMsg.id, text });
-      },
-    });
-
-    activeRuns.set(session.id, run);
-
-    run.done.then(async res => {
-      activeRuns.delete(session.id);
-      assistantMsg.status = res.ok ? 'done' : 'error';
-      if (res.text && !assistantMsg.content) assistantMsg.content = res.text;
-      if (!res.ok && res.error) {
-        assistantMsg.content = (assistantMsg.content ? assistantMsg.content + '\n\n' : '') + `⚠️ ${res.error}`;
-      }
-      store.updateSession(session.id, {
-        status: res.ok ? 'idle' : 'error',
-        ...(res.conversationId ? { externalConversationId: res.conversationId } : {}),
-      });
-      broadcast('session_done', { session: store.getSession(session.id), ok: res.ok, error: res.error || '' });
-
-      // Auto-check back in D-one Agent via MCP if this session originated from a D-one task!
-      const linkedTaskId = doneTaskId || session.doneTaskId;
-      if (res.ok && linkedTaskId) {
-        const cleanSummary = (assistantMsg.content || '').replace(/[#>*`\n]+/g, ' ').trim().slice(0, 60) || 'AntigravityHost 已完成 ✓';
-        const subnote = (assistantMsg.content || '').slice(0, 420);
-        await callDoneMcpTool(
-          'done_complete_task',
-          {
-            task_id: linkedTaskId,
-            agent_name: `AntigravityHost (${HARNESS_META[session.harness]?.short || session.harness})`,
-            summary: cleanSummary,
-            subnotes: subnote ? [subnote] : [],
-          },
-          store.state.doneBridge,
-        );
-        broadcast('done_synced', { taskId: linkedTaskId, sessionId: session.id });
-      }
-    });
-
-    return { userMsg, assistantMsg };
-  }
+  const { active: activeRuns, execute: executeOnSession } = createRunManager(store, broadcast, demo);
 
   function sendJson(res, status, obj) {
     const raw = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -171,8 +96,9 @@ export async function createHostServer({
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     const queryToken = urlObj.searchParams.get('token') || '';
     const candidate = bearer || queryToken;
-    if (!candidate || candidate.length !== expected.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(expected));
+    const supplied = Buffer.from(candidate);
+    const stored = Buffer.from(expected);
+    return supplied.length === stored.length && crypto.timingSafeEqual(supplied, stored);
   }
 
   let boundPort = port;
@@ -183,7 +109,7 @@ export async function createHostServer({
 
     // Health check (always accessible on local/LAN for status indicators)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, service: 'antigravity-host', version: '0.1.0', demo });
+      return sendJson(res, 200, { ok: true, service: 'antigravity-host', version: '0.2.0', demo });
     }
 
     // Protect all API routes for non-loopback clients
@@ -200,6 +126,11 @@ export async function createHostServer({
       });
       res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
       sseClients.add(res);
+      // An authoritative snapshot closes the bootstrap/connect gap and repairs missed deltas on reconnect.
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions: store.listSessions(), workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace })}\n\n`);
+      discoverAgyEcosystem({ maxWaitMs: 0 }).then(agy => {
+        if (sseClients.has(res)) res.write(`event: ecosystem_updated\ndata: ${JSON.stringify({ agy })}\n\n`);
+      }).catch(() => {});
       req.on('close', () => sseClients.delete(res));
       return;
     }
@@ -208,7 +139,7 @@ export async function createHostServer({
     if (req.method === 'GET' && pathname === '/api/bootstrap') {
       const [harnesses, agy, git] = await Promise.all([
         discoverHarnesses(),
-        discoverAgyEcosystem(),
+        discoverAgyEcosystem({ maxWaitMs: 100 }),
         inspectGitWorkspace(store.state.activeWorkspace),
       ]);
       const lanIps = getLanAddresses();
@@ -217,7 +148,7 @@ export async function createHostServer({
         : `http://127.0.0.1:${boundPort}/`;
       const qrSvg = generateQrSvg(lanUrl);
       return sendJson(res, 200, {
-        version: '0.1.0',
+        version: '0.2.0',
         demo,
         hostMode: host === '0.0.0.0' ? 'lan' : 'local',
         port: boundPort,
@@ -241,13 +172,29 @@ export async function createHostServer({
       return sendJson(res, 200, await inspectGitWorkspace(ws));
     }
 
+    if (req.method === 'GET' && pathname === '/api/git/diff') {
+      try {
+        const ws = urlObj.searchParams.get('workspace') ?? store.state.activeWorkspace;
+        const known = store.state.workspaces.includes(ws) || store.state.sessions.some(s => s.workspace === ws);
+        if (!known || ws.split(/[/\\]/).includes('..')) throw new Error('Unknown workspace.');
+        return sendJson(res, 200, await readGitDiff(ws, urlObj.searchParams.get('file')));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/search') {
+      return sendJson(res, 200, store.search((urlObj.searchParams.get('q') || '').slice(0, 256)));
+    }
+
     // Workspace switch/add
     if (req.method === 'POST' && pathname === '/api/workspaces') {
       try {
         const body = await readBody(req);
         const dir = String(body.path || '').trim();
-        if (!dir || !fs.existsSync(dir)) return sendJson(res, 400, { error: '目录不存在' });
+        if (!dir || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return sendJson(res, 400, { error: 'Workspace directory does not exist.' });
         const clean = store.ensureWorkspace(dir);
+        broadcast('workspaces_updated', { workspaces: store.state.workspaces, activeWorkspace: clean });
         const git = await inspectGitWorkspace(clean);
         return sendJson(res, 200, { activeWorkspace: clean, workspaces: store.state.workspaces, git });
       } catch (e) {
@@ -259,11 +206,35 @@ export async function createHostServer({
     if (req.method === 'POST' && pathname === '/api/sessions') {
       try {
         const body = await readBody(req);
+        if (body.harness && !Object.hasOwn(HARNESS_META, body.harness)) throw new Error('Unknown harness.');
         const s = store.createSession(body);
         broadcast('session_created', { session: s });
         return sendJson(res, 201, { session: s });
       } catch (e) {
         return sendJson(res, 400, { error: e.message });
+      }
+    }
+
+    const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+    if (req.method === 'PATCH' && sessionMatch) {
+      const session = store.getSession(sessionMatch[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      try {
+        const body = await readBody(req);
+        if (!body || Array.isArray(body) || typeof body !== 'object' || !Object.keys(body).length) throw new Error('Expected session fields.');
+        const patch = {};
+        for (const [key, value] of Object.entries(body)) {
+          if (['pinned', 'unread', 'sandbox'].includes(key) && typeof value === 'boolean') patch[key] = value;
+          else if (key === 'title' && typeof value === 'string' && value.trim()) patch.title = value.trim().slice(0, 80);
+          else if (key === 'effort' && ['low', 'medium', 'high', 'xhigh', 'max'].includes(value)) patch.effort = value;
+          else if (key === 'mode' && ['auto', 'accept-edits', 'plan'].includes(value)) patch.mode = value;
+          else throw new Error(`Invalid session field: ${key}`);
+        }
+        store.updateSession(session.id, patch);
+        broadcast('session_updated', { session, changedFields: Object.keys(patch) });
+        return sendJson(res, 200, { session });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
       }
     }
 
@@ -279,6 +250,7 @@ export async function createHostServer({
 
         // Update session tuning if provided
         const patch = {};
+        if (body.harness && !session.messages.length && Object.hasOwn(HARNESS_META, body.harness)) patch.harness = body.harness;
         if (typeof body.model === 'string') patch.model = body.model;
         if (typeof body.effort === 'string') patch.effort = body.effort;
         if (typeof body.mode === 'string') patch.mode = body.mode;
@@ -293,6 +265,9 @@ export async function createHostServer({
             harness: session.harness,
             content: text,
           });
+          const notice = store.appendMessage(session.id, {
+            role: 'assistant', content: 'Parallel delegation', delegationResults: [],
+          });
           const spawned = [];
           for (const target of parsed.targets) {
             const child = store.createSession({
@@ -300,19 +275,15 @@ export async function createHostServer({
               harness: target,
               workspace: session.workspace,
               parentId: session.id,
+              delegationMessageId: notice.id,
               effort: session.effort,
               mode: session.mode,
               sandbox: session.sandbox,
             });
             broadcast('session_created', { session: child });
-            executeOnSession(child, parsed.cleanPrompt);
+            executeOnSession(child, parsed.cleanPrompt, { notifyParent: false });
             spawned.push(child);
           }
-          store.appendMessage(session.id, {
-            role: 'assistant',
-            harness: session.harness,
-            content: `已并行派生 ${spawned.length} 个子会话：${spawned.map(c => `**${HARNESS_META[c.harness]?.label || c.harness}**`).join('、')}，可在左侧会话树实时查看进度。`,
-          });
           broadcast('session_updated', { session: store.getSession(session.id) });
           return sendJson(res, 200, { delegated: true, children: spawned });
         }
@@ -332,7 +303,7 @@ export async function createHostServer({
         if (!source) return sendJson(res, 404, { error: 'Source session not found' });
         const body = await readBody(req);
         const targetHarness = String(body.targetHarness || 'claude');
-        if (!HARNESS_META[targetHarness]) return sendJson(res, 400, { error: 'Unknown target harness' });
+        if (!Object.hasOwn(HARNESS_META, targetHarness)) return sendJson(res, 400, { error: 'Unknown target harness' });
         const handoffPrompt = buildHandoffPrompt(source, targetHarness, String(body.note || ''));
         const child = store.createSession({
           title: `Handoff → ${HARNESS_META[targetHarness].short}: ${source.title.slice(0, 26)}`,
@@ -356,25 +327,18 @@ export async function createHostServer({
     const stopMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/stop$/);
     if (req.method === 'POST' && stopMatch) {
       const sid = stopMatch[1];
-      if (activeRuns.has(sid)) {
-        activeRuns.get(sid).abort();
-        activeRuns.delete(sid);
-      }
-      const s = store.updateSession(sid, { status: 'idle' });
-      broadcast('session_updated', { session: s });
+      if (!store.getSession(sid)) return sendJson(res, 404, { error: 'Session not found' });
+      activeRuns.get(sid)?.abort();
       return sendJson(res, 200, { ok: true });
     }
 
     // Delete session
-    const delMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
-    if (req.method === 'DELETE' && delMatch) {
-      const sid = delMatch[1];
-      if (activeRuns.has(sid)) {
-        activeRuns.get(sid).abort();
-        activeRuns.delete(sid);
-      }
+    if (req.method === 'DELETE' && sessionMatch) {
+      const sid = sessionMatch[1];
+      const ids = store.descendantIds(sid);
+      for (const id of ids) activeRuns.get(id)?.abort();
       const ok = store.deleteSession(sid);
-      broadcast('session_deleted', { id: sid });
+      if (ok) broadcast('session_deleted', { id: sid, ids });
       return sendJson(res, ok ? 200 : 404, { ok });
     }
 
@@ -385,30 +349,39 @@ export async function createHostServer({
     }
 
     if (req.method === 'POST' && pathname === '/api/done/run') {
+      let claimedId;
       try {
         const body = await readBody(req);
         const taskId = String(body.taskId || '');
         const taskText = String(body.text || '').trim();
-        const harness = HARNESS_META[body.harness] ? body.harness : 'agy';
+        const harness = Object.hasOwn(HARNESS_META, body.harness) ? body.harness : 'agy';
         if (!taskId || !taskText) return sendJson(res, 400, { error: 'taskId and text required' });
+        if (claimingTasks.has(taskId) || store.state.sessions.some(s => s.doneTaskId === taskId && (s.status === 'running' || s.doneSync === 'syncing'))) {
+          return sendJson(res, 409, { error: 'This task is already running.' });
+        }
+        claimingTasks.add(taskId);
+        claimedId = taskId;
 
-        await callDoneMcpTool(
+        const claim = await callDoneMcpTool(
           'done_claim_task',
           { task_id: taskId, agent_name: `AntigravityHost (${HARNESS_META[harness].short})`, progress: 'AntigravityHost 正在处理…' },
           store.state.doneBridge,
         );
+        if (!claim.ok) return sendJson(res, 502, { error: claim.error });
 
         const s = store.createSession({
           title: `D-one: ${taskText.slice(0, 34)}`,
           harness,
-          workspace: store.state.activeWorkspace,
+          workspace: store.state.workspaces.includes(body.workspace) ? body.workspace : store.state.activeWorkspace,
           doneTaskId: taskId,
         });
         broadcast('session_created', { session: s });
-        executeOnSession(s, taskText, { doneTaskId: taskId });
+        executeOnSession(s, taskText);
         return sendJson(res, 201, { session: s });
       } catch (e) {
         return sendJson(res, 400, { error: e.message });
+      } finally {
+        if (claimedId) claimingTasks.delete(claimedId);
       }
     }
 
