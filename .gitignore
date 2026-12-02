@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+AntigravityHost.app/
+*.dmg
+*.log
+.antigravity-host/

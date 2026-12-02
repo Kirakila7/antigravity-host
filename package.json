@@ -1,0 +1,35 @@
+{
+  "name": "antigravity-host",
+  "version": "0.1.0",
+  "description": "AntigravityHost — One local Host for Google Antigravity (agy) + Claude Code, Codex, Grok, Muse, DSH. Desktop Web, Mobile PWA, Native macOS Shell, # parallel delegation, cross-harness handoff, and D-one MCP sync.",
+  "type": "module",
+  "main": "src/server.js",
+  "bin": {
+    "antigravity-host": "./bin/cli.js"
+  },
+  "scripts": {
+    "start": "node bin/cli.js",
+    "dev": "node bin/cli.js --open",
+    "demo": "node bin/cli.js --demo --open",
+    "test": "node --test test/*.test.mjs",
+    "build:mac": "zsh macos/build-app.sh",
+    "build:dmg": "zsh macos/build-dmg.sh"
+  },
+  "keywords": [
+    "antigravity",
+    "antigravity-host",
+    "agy",
+    "multi-agent",
+    "claude-code",
+    "codex",
+    "grok",
+    "muse",
+    "mcp",
+    "pwa",
+    "ai-agent"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

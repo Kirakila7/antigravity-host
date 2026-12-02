@@ -1,0 +1,167 @@
+<div align="center">
+
+# ✦ AntigravityHost
+
+**The Zero-Dependency Local Multi-Agent Host Built First for Google Antigravity (`agy`).**  
+**专为 Google Antigravity (`agy`) 打造的零依赖本地多 Agent 控制台（Desktop / Mobile PWA / 原生 macOS App / D-one 联动）。**
+
+[![Node >= 20](https://img.shields.io/badge/Node-%3E%3D20-7c5cff?style=flat-square)](https://nodejs.org/)
+[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-10a37f?style=flat-square)](#zero-dependency-architecture)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
+[![macOS Universal](https://img.shields.io/badge/macOS-Universal%20App%20%2B%20DMG-111827?style=flat-square)](#2-native-macos-app--menu-bar-shell-antigravityhostapp)
+
+<br/>
+
+<img src="./docs/desktop-dark.png" alt="AntigravityHost Desktop Dark Mode" width="100%" />
+
+</div>
+
+---
+
+## Screenshots / 界面预览
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Warm Paper Theme + <code>#</code> Parallel Delegation Menu</strong><br/>
+      <img src="./docs/paper-hash-menu.png" alt="Warm Paper & Hash Delegation" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Built-in Vector QR Pairing (LAN / Tailscale)</strong><br/>
+      <img src="./docs/qr-pairing.png" alt="Mobile QR Pairing Modal" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>📱 Preview Mobile PWA (390×844)</summary>
+<p align="center">
+  <img src="./docs/mobile-pwa.png" alt="Mobile PWA View" width="320" />
+</p>
+</details>
+
+---
+
+## Why AntigravityHost? / 为什么做 AntigravityHost？
+
+Tools like **CodexHost** proved how good a local, browser-accessible multi-agent host feels — especially when you want to delegate work across CLIs or check progress from your phone.  
+**AntigravityHost** brings that exact power-user workflow natively to **Google Antigravity (`agy`)**:
+
+- **AGY-First Execution**: Speaks real `agy --print --output-format stream-json`, preserves `--conversation` IDs for multi-turn memory, exposes `--effort` (`low` → `max`), `--mode` (`auto` / `accept-edits` / `plan`), `--sandbox`, and live-discovers your installed **AGY Plugins** & **MCP Servers**.
+- **`#` Parallel Multi-Agent Delegation**: Type `#claude #codex review the auth refactor in parallel` in any session to spawn parallel child sessions across **Claude Code**, **OpenAI Codex**, **Gemini CLI**, **Grok Build**, **Muse Code**, and **DeepSeek DSH** right inside a nested session tree.
+- **One-Click Cross-Harness Handoff**: Hit **Handoff →** to hand your current workspace and recent transcript cleanly from `agy` to `claude`, `codex`, `grok`, or back — zero copy-pasting.
+- **Mobile PWA + Built-in QR Pairing**: Launch with `--lan`, scan the zero-dependency SVG QR code from your iPhone/Android (or over Tailscale), and supervise or dispatch agents from the couch.
+- **Native D-one Agent MCP Bridge**: Auto-connects to your local [D-one Agent](../d-one-agent) desktop checklist (`127.0.0.1:48920/mcp`), lets you claim tasks into AntigravityHost, and automatically checks them off (`✓`) with a summary when done.
+- **Zero npm Dependencies**: Pure Node.js ESM (`>= 20`) + vanilla HTML/CSS/JS + an optional 100 KB native Objective-C `WKWebView` macOS shell.
+
+---
+
+## One Host, Three Form Factors / 一套底座，三种形态
+
+### 1. CLI + Desktop & Mobile PWA (`npx` / `node`)
+```bash
+# Quickstart (uses your real local `agy`, `claude`, `codex`, etc.)
+node bin/cli.js --open
+
+# Try instantly with built-in streaming simulator (no CLI login required)
+node bin/cli.js --demo --open
+
+# Enable LAN + Mobile QR Pairing (token-authenticated for non-loopback clients)
+node bin/cli.js --lan --port 4173 --open
+```
+
+### 2. Native macOS App + Menu Bar Shell (`AntigravityHost.app`)
+Prefer a clean macOS app with a `✦ AGY` Menu Bar icon, native `⌘C / ⌘V / ⌘Z` shortcuts, and auto-managed local Node server?
+```bash
+# Build Universal (arm64 + x86_64) AntigravityHost.app
+npm run build:mac
+open AntigravityHost.app
+
+# Package a distributable Universal DMG
+npm run build:dmg
+```
+
+### 3. Native D-one Agent MCP Integration
+If you run **D-one Agent** on macOS, AntigravityHost automatically reads `~/Library/Application Support/D-one-Agent/config.json` (port + Bearer token) and surfaces your desktop checklist in the right-hand **D-one** inspector tab:
+1. Click **派发执行** on any pending D-one task.
+2. AntigravityHost calls `done_claim_task` via MCP and starts an `agy` (or chosen harness) session.
+3. On completion, AntigravityHost calls `done_complete_task` so your desktop sticky note auto-checks `✓` with a pencil sound!
+
+---
+
+## Architecture / 架构总览
+
+```mermaid
+flowchart LR
+  UI["Desktop & Mobile PWA<br/>(Cosmic Dark / Warm Paper)"] <-- "HTTP + SSE" --> Server["AntigravityHost Server<br/>(Zero-Dep Node.js ESM)"]
+  Mac["AntigravityHost.app<br/>(WKWebView + Menu Bar)"] --> UI
+  Phone["iPhone / Android PWA<br/>(LAN QR + Bearer Token)"] <-- "Token Auth" --> Server
+
+  Server --> AGY["agy CLI<br/>stream-json + plugins + MCP"]
+  Server --> Multi["# Parallel Delegation & Handoff<br/>claude · codex · gemini · grok · muse · dsh"]
+  Server <--> Done["D-one Agent MCP<br/>127.0.0.1:48920/mcp"]
+  Server --> Store["~/.antigravity-host/state.json<br/>(Atomic write + backup)"]
+```
+
+---
+
+## `#` Parallel Delegation & Handoff Examples / 并行派发与接力示例
+
+| Input in Composer | What AntigravityHost Does |
+| --- | --- |
+| `Refactor src/auth.ts and run tests` | Runs directly in the current `agy` session (multi-turn `--conversation`). |
+| `#claude review the diff for security edge cases` | Spawns a child **Claude Code** session in the same workspace. |
+| `#claude #codex audit performance and write benchmarks` | Spawns **two parallel child sessions** under the current thread and streams both live. |
+| `#grok compare 2026 MCP transport proposals` | Spawns a child **Grok Build** session. |
+| Click **Handoff → Claude Code** in top bar | Packages workspace path + recent turns and seamlessly continues in Claude Code. |
+
+Supported `#` aliases: `#agy` / `#antigravity`, `#claude` / `#cc` / `#claude-code`, `#codex` / `#openai`, `#gemini`, `#grok`, `#muse`, `#dsh` / `#deepseek`, `#demo`.
+
+---
+
+## CLI Options / 命令行参数
+
+```text
+antigravity-host [options]
+
+Options:
+  -p, --port <number>      Port to listen on (default: 4173)
+  --lan                    Bind 0.0.0.0 for LAN / Tailscale mobile pairing
+  --workspace <path>       Initial workspace directory (default: cwd)
+  --demo                   Built-in streaming demo mode (no external CLIs needed)
+  --open                   Open browser automatically on startup
+  -h, --help               Show help
+```
+
+---
+
+## Security Model / 安全边界
+
+- **Loopback-Only by Default**: Binds `127.0.0.1:4173` unless you explicitly pass `--lan`.
+- **Token-Authenticated Remote Access**: Any non-loopback request (phone over Wi-Fi / Tailscale) must present the auto-generated 192-bit pairing token via `Authorization: Bearer <token>` or `?token=...`, verified with constant-time `crypto.timingSafeEqual`.
+- **Atomic Persistence**: Session trees and workspace history are persisted to `~/.antigravity-host/state.json` via write-temp-then-rename plus an automatic `.backup.json` snapshot.
+- **Official CLI Only**: Never modifies or patches Google Antigravity binaries — relies strictly on documented `agy` CLI flags and standard local MCP/HTTP protocols.
+
+---
+
+## Development & Tests / 开发与测试
+
+```bash
+# Run full automated test suite (Node built-in test runner, zero deps)
+npm test
+
+# Start local dev server in demo mode
+npm run demo
+```
+
+---
+
+## Disclaimer / 免责声明
+
+**AntigravityHost** is an independent, community-built open-source project and is **not** affiliated with, endorsed by, or officially connected to Google, Anthropic, OpenAI, xAI, Meta, or DeepSeek. All product names and CLIs belong to their respective owners.
+
+---
+
+<div align="center">
+Made with ✦ by <strong>Kira</strong> · MIT Licensed
+</div>
