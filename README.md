@@ -12,9 +12,31 @@
 
 <br/>
 
-<img src="./docs/desktop-dark.png" alt="AntigravityHost Desktop Dark Mode" width="100%" />
+```bash
+# Try it in 10 seconds — zero install, zero npm dependencies:
+npx -y github:Kirakila7/antigravity-host --demo --open
+```
+
+<br/>
+
+<img src="./docs/desktop-dark.png" alt="AntigravityHost — Google Antigravity Web UI & Multi-Agent Console" width="100%" />
 
 </div>
+
+---
+
+## AntigravityHost vs. CodexHost vs. Orca
+
+| Feature | **AntigravityHost** | **CodexHost** | **Orca** |
+| --- | :---: | :---: | :---: |
+| **Primary Engine** | **Google Antigravity (`agy`)** | OpenAI Codex | Multi-CLI Worktrees |
+| **Native `agy` `stream-json` + Effort/Mode + Plugins/MCP** | ✅ Built-in | ❌ | Partial |
+| **`#` Parallel Multi-Agent Delegation (`#claude #codex #grok`)** | ✅ Nested tree | ✅ | Via workers |
+| **1-Click Cross-Harness Handoff** | ✅ | ✅ | Manual |
+| **Mobile PWA + Built-in Vector QR Pairing** | ✅ Zero-dep SVG | ✅ | Desktop focus |
+| **Native macOS Universal App + Menu Bar** | ✅ `arm64` + `x86_64` | Web focus | ✅ Electron |
+| **npm Dependencies** | **0** | Heavy | Heavy |
+| **D-one Agent Desktop MCP Auto-Check** | ✅ Built-in | ❌ | ❌ |
 
 ---
 

@@ -15,17 +15,33 @@
     "build:mac": "zsh macos/build-app.sh",
     "build:dmg": "zsh macos/build-dmg.sh"
   },
+  "homepage": "https://github.com/Kirakila7/antigravity-host#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kirakila7/antigravity-host.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Kirakila7/antigravity-host/issues"
+  },
   "keywords": [
     "antigravity",
+    "google-antigravity",
     "antigravity-host",
     "agy",
+    "codexhost",
+    "codexhost-alternative",
     "multi-agent",
+    "agent-orchestration",
     "claude-code",
     "codex",
+    "gemini-cli",
     "grok",
     "muse",
     "mcp",
     "pwa",
+    "macos",
+    "local-first",
+    "zero-dependencies",
     "ai-agent"
   ],
   "engines": {
