@@ -30,29 +30,40 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 | Feature | **AntigravityHost** | **CodexHost** | **Orca** |
 | --- | :---: | :---: | :---: |
 | **Primary Engine** | **Google Antigravity (`agy`)** | OpenAI Codex | Multi-CLI Worktrees |
+| **Dual Interface (`Studio (DSH)` ⇄ `Antigravity Native`)** | ✅ 1-Click (`Alt+V`), shared SSE | ❌ Single UI | ❌ Single UI |
 | **Native `agy` `stream-json` + Effort/Mode + Plugins/MCP** | ✅ Built-in | ❌ | Partial |
-| **`#` Parallel Multi-Agent Delegation (`#claude #codex #grok`)** | ✅ Nested tree | ✅ | Via workers |
-| **1-Click Cross-Harness Handoff** | ✅ | ✅ | Manual |
-| **Mobile PWA + Built-in Vector QR Pairing** | ✅ Zero-dep SVG | ✅ | Desktop focus |
+| **`#` Parallel Delegation + Auto Result Backflow Cards** | ✅ Nested tree + backflow | ✅ | Via workers |
+| **Built-in Live Colored Git Diff & Artifacts Pane** | ✅ Built-in | Partial | ✅ |
+| **1-Click Cross-Harness Handoff + `⌘K` Global Search** | ✅ | ✅ | Manual |
+| **Installable Offline Mobile PWA + Vector QR Pairing** | ✅ Zero-dep SVG + SW | ✅ | Desktop focus |
 | **Native macOS Universal App + Menu Bar** | ✅ `arm64` + `x86_64` | Web focus | ✅ Electron |
 | **npm Dependencies** | **0** | Heavy | Heavy |
 | **D-one Agent Desktop MCP Auto-Check** | ✅ Built-in | ❌ | ❌ |
 
 ---
 
-## Screenshots / 界面预览
+## Screenshots / 双界面实机预览 (v0.2.0)
 
-**v0.2.0 controls.** Click **Studio** or **Antigravity Native**, or press **Alt+V**, to switch views during a run. Both views share the conversation, draft and event stream. **⌘K / Ctrl+K** opens search for sessions, individual messages, workspaces, harnesses and actions.
+**One host, two native-grade interfaces.** Click **Studio** or **Antigravity Native**, or press **Alt+V**, to switch views even mid-stream. Both views share the exact same live SSE connection, conversation tree, draft input, and reasoning state. Press **⌘K / Ctrl+K** anywhere to fuzzy-search sessions, individual messages, workspaces, harnesses, and actions.
 
-In Studio, pin a session, jump between turns, or open a finished child from its result card in the parent thread. In Native, expand a turn’s reasoning when available, copy a plan or snippet from **Artifacts**, or select a file in **Changes** to read its staged and working-tree diffs. The composer’s mode, effort and sandbox settings apply to the Antigravity CLI and are inherited by delegated sessions.
-
-The gallery below shows the earlier v0.1 interface.
+- **Studio (DSH / Codex-Style Power Workspace)**: Collapsible workspace tree, session pinning, unread dots, compact turn navigator, `Flat` vs `Mica Floating` surfaces, and automatic parent result backflow cards when `#claude #codex` children finish.
+- **Antigravity Native**: Calm Google Antigravity IDE/Manager look & feel with grouped Conversations inbox, collapsible `Thought for X.Xs` disclosure, structured tool execution rows (`Read` / `Edit` / `Run`), floating rounded Composer Capsule, auto-extracted **Artifacts** (Plans, Summaries, Code with 1-click Copy), and **Changes** with a real syntax-colored unified Git diff viewer.
 
 <table>
   <tr>
     <td width="50%">
-      <strong>Warm Paper Theme + <code>#</code> Parallel Delegation Menu</strong><br/>
-      <img src="./docs/paper-hash-menu.png" alt="Warm Paper & Hash Delegation" width="100%" />
+      <strong>Antigravity Native (Dark Obsidian) + Auto Artifacts Pane</strong><br/>
+      <img src="./docs/native-dark.png" alt="Antigravity Native Dark Mode and Artifacts" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Antigravity Native (Warm Paper) + Live Colored Unified Diff</strong><br/>
+      <img src="./docs/native-diff.png" alt="Antigravity Native Paper Mode and Unified Diff" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Studio (Warm Paper) + Global <code>⌘K</code> Command Palette</strong><br/>
+      <img src="./docs/studio-palette.png" alt="Studio Warm Paper and Command Palette" width="100%" />
     </td>
     <td width="50%">
       <strong>Built-in Vector QR Pairing (LAN / Tailscale)</strong><br/>
