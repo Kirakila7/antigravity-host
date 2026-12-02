@@ -6,10 +6,11 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 
-import { parseDelegation, buildHandoffPrompt } from '../src/delegation.js';
-import { parseStreamJsonLine } from '../src/adapters.js';
+import { arenaTargets, parseDelegation, buildHandoffPrompt } from '../src/delegation.js';
+import { harnessEvents, parseStreamJsonLine } from '../src/adapters.js';
 import { parseAgyPlugins } from '../src/discovery.js';
 import { generateQrMatrix, generateQrSvg } from '../src/qr.js';
+import { activity, turnStats } from '../public/telemetry.js';
 import { HostStore } from '../src/store.js';
 import { createHostServer } from '../src/server.js';
 import { extractArtifacts, colorDiff, renderMarkdown } from '../public/markdown.js';
@@ -525,4 +526,385 @@ test('failed CLI launch settles the delegated card with an error and usable thre
   assert.equal(card.status, 'error');
   assert.ok(card.snippet.length && card.durationMs >= 0);
   assert.equal(parent.unread, true);
+});
+
+function repoGit(cwd, ...args) {
+  return execFileSync('git', ['-c', 'commit.gpgSign=false', '-c', 'user.name=Fixture',
+    '-c', 'user.email=test@example.invalid', ...args], { cwd, encoding: 'utf8' }).trimEnd();
+}
+
+function initRepo(workspace) {
+  repoGit(workspace, 'init', '-qb', 'main');
+  fs.writeFileSync(path.join(workspace, 'source.txt'), 'baseline\n');
+  repoGit(workspace, 'add', 'source.txt');
+  repoGit(workspace, 'commit', '-qm', 'baseline');
+}
+
+test('#arena resolves up to three installed harnesses, respects leading directives and preserves multiline prompts', () => {
+  const task = 'Compare these two options:\n\n    one\n    two';
+  assert.deepEqual(parseDelegation('#ARENA  ' + task), { targets: [], cleanPrompt: task, isDelegation: true, arena: true });
+  assert.deepEqual(parseDelegation('#cc #arena #claude solve').targets, ['claude']);
+  assert.equal(parseDelegation('#arena').cleanPrompt, '');
+  for (const text of ['explain #arena', '#arena-tools x', '#arenas foo', '#arena.md']) {
+    assert.equal(parseDelegation(text).isDelegation, false);
+  }
+  const available = Object.fromEntries(['muse', 'demo', 'grok', 'gemini', 'codex'].map(id => [id, { installed: true }]));
+  assert.deepEqual(arenaTargets(available), ['codex', 'gemini', 'grok']);
+  assert.deepEqual(arenaTargets({ demo: { installed: true } }), []);
+  assert.deepEqual(arenaTargets({}, true), ['agy', 'claude', 'codex']);
+});
+
+test('live telemetry counts Unicode output and reasoning, unique tool steps and parallel wall time', () => {
+  const a = { id: 'a', status: 'running', ts: 1000, content: '🐈OK', thoughts: '猫', tools: [{ id: 1 }] };
+  assert.deepEqual(turnStats(a, 1500), { running: true, elapsed: 500, chars: 4, tokens: 1, tools: 1, speed: 2 });
+  const b = { id: 'b', status: 'done', ts: 1100, durationMs: 400, content: 'eight!!!', tools: [{ id: 1 }, { id: 2 }] };
+  a.content += '!';
+  assert.deepEqual(activity({ delegationResults: [{ childId: 'c', messageId: 'a' }, { response: b }] },
+    [{ id: 'c', messages: [a] }], 2000), { running: true, elapsed: 1000, tools: 3, tokens: 4, chars: 13 });
+  assert.equal(turnStats({ content: 'old message' }).speed, null);
+});
+
+test('Claude and Codex structured records preserve answer, reasoning and tool identity without counting envelopes', () => {
+  const events = harnessEvents('claude', JSON.stringify({ type: 'assistant', session_id: 'native-id', message: { content: [
+    { type: 'thinking', thinking: 'Compare the options.' }, { type: 'text', text: 'Answer' },
+    { type: 'tool_use', id: 't17', name: 'Read', input: { file_path: 'source.txt' } },
+  ] } }));
+  assert.deepEqual(events.map(e => e.type), ['meta', 'thought', 'delta', 'tool']);
+  assert.deepEqual(events.at(-1).tool, { id: 't17', name: 'Read', summary: 'source.txt', status: 'running' });
+  assert.deepEqual(harnessEvents('claude', '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t17","is_error":true}]}}')[0].tool,
+    { id: 't17', status: 'error' });
+  const item = { id: 'cmd7', type: 'command_execution', command: 'git status' };
+  for (const [type, status] of [['item.started', 'running'], ['item.completed', 'done']]) {
+    assert.deepEqual(harnessEvents('codex', JSON.stringify({ type, item }))[0].tool, {
+      id: item.id, name: item.type, summary: item.command, status,
+    });
+  }
+  assert.deepEqual(harnessEvents('codex', '{"type":"item.completed","item":{"type":"reasoning","text":"Summary"}}'),
+    [{ type: 'thought', text: 'Summary' }]);
+});
+
+test('Arena executes three demo children together, promotes existing turns once and adopts the exact finished answer once', async t => {
+  const { host, request, dataDir } = await fixture(t);
+  const parent = host.store.createSession();
+  const route = '/api/sessions/' + parent.id;
+  assert.equal((await request(route + '/prompt', 'POST', { prompt: '#arena' })).status, 400);
+  const { body: match } = await request(route + '/prompt', 'POST', { prompt: '#arena Review persistence' });
+  assert.equal(match.arena, true);
+  assert.deepEqual(match.children.map(c => c.harness), ['agy', 'claude', 'codex']);
+  const notice = parent.messages.find(m => m.id === match.noticeId);
+  assert.equal(notice.arena, true);
+  assert.deepEqual(notice.delegationResults.map(r => r.status), ['running', 'running', 'running']);
+  const card = notice.delegationResults[1];
+  const adopt = (body = card) => request(route + '/arena/' + notice.id + '/adopt', 'POST', body);
+  assert.equal((await adopt()).status, 409);
+  assert.equal((await adopt({ ...card, messageId: 'wrong' })).status, 400);
+
+  const second = (await request(route + '/prompt', 'POST', { prompt: '#claude Compare another task' })).body;
+  const compare = () => request(route + '/arena/' + second.noticeId + '/compare', 'POST', {});
+  assert.deepEqual((await compare()).body.children.map(c => c.harness), ['agy', 'codex']);
+  assert.equal((await compare()).body.children.length, 0);
+  assert.equal(parent.messages.filter(m => m.role === 'user').length, 2);
+  assert.equal((await adopt(second.session.messages.at(-1).delegationResults[0])).status, 400);
+  await waitFor(() => host.store.state.sessions.every(s => s.status !== 'running'));
+  const answer = host.store.getSession(card.childId).messages.find(m => m.id === card.messageId);
+  assert.ok(answer.content && answer.thoughts && answer.tools.length && answer.durationMs > 0);
+  await request('/api/sessions/' + card.childId + '/prompt', 'POST', { prompt: 'Different task in this lane' });
+  assert.equal(notice.delegationResults[1].messageId, answer.id);
+  assert.equal((await adopt()).status, 200);
+  const accepted = parent.messages.at(-1);
+  assert.equal(accepted.content, answer.content);
+  assert.deepEqual(accepted.tools, answer.tools);
+  assert.equal(accepted.adoptedFrom.messageId, answer.id);
+  assert.deepEqual(notice.winner, { childId: card.childId, messageId: answer.id });
+  assert.equal((await adopt()).status, 200);
+  assert.equal((await adopt(notice.delegationResults[2])).status, 409);
+  assert.equal(parent.messages.filter(m => m.adoptedFrom).length, 1);
+  assert.equal(new HostStore(dataDir).getSession(parent.id).messages.at(-1).content, answer.content);
+});
+
+test('worktree endpoints create real branches, list live changes from linked checkouts and safely release ownership', async t => {
+  const { workspace, dataDir, request } = await fixture(t);
+  initRepo(workspace);
+  const main = fs.realpathSync(workspace);
+  const create = slug => request('/api/worktrees', 'POST', { workspace, slug });
+  const list = ws => request('/api/worktrees?' + new URLSearchParams({ workspace: ws }));
+  const cleanup = target => request('/api/worktrees/cleanup', 'POST', { path: target });
+  const made = await create('lane-1');
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const tree = made.body.worktree;
+  assert.equal(tree.branch, 'agy-host/lane-1');
+  assert.ok(tree.path.startsWith(path.join(fs.realpathSync(dataDir), 'worktrees') + path.sep));
+  assert.equal(repoGit(tree.path, 'branch', '--show-current'), tree.branch);
+  assert.equal(repoGit(main, 'rev-parse', 'HEAD'), repoGit(tree.path, 'rev-parse', 'HEAD'));
+  assert.equal((await create('lane-1')).status, 400);
+  for (const slug of ['../no', 'contains/slash', '-dash', '..']) assert.equal((await create(slug)).status, 400);
+  fs.writeFileSync(path.join(tree.path, 'source.txt'), 'only in lane one\n');
+  fs.writeFileSync(path.join(tree.path, 'untracked'), 'work in progress');
+  const trees = (await list(tree.path)).body.worktrees;
+  assert.equal(trees.length, 2);
+  assert.deepEqual(trees.find(w => w.current), { path: tree.path, branch: tree.branch, managed: true, current: true, changedFileCount: 2 });
+  assert.equal(trees.find(w => w.path === main).changedFileCount, 0);
+  const diff = await request('/api/git/diff?' + new URLSearchParams({ workspace, worktree: tree.path, file: 'source.txt' }));
+  assert.equal(diff.status, 200);
+  assert.match(diff.body.diff, /\+only in lane one/);
+  assert.equal((await cleanup(tree.path)).status, 400);
+  assert.equal((await cleanup(main)).status, 400);
+  assert.equal(fs.readFileSync(path.join(main, 'source.txt'), 'utf8'), 'baseline\n');
+  // Even a real linked worktree at a plausible host path belongs to its creator.
+  const unowned = path.join(path.dirname(tree.path), 'user-owned');
+  repoGit(main, 'worktree', 'add', '-q', '--detach', unowned);
+  assert.equal((await cleanup(unowned)).status, 400);
+  assert.ok(fs.existsSync(path.join(unowned, '.git')));
+  const recycled = (await create('recycled')).body.worktree;
+  repoGit(main, 'worktree', 'remove', recycled.path);
+  repoGit(main, 'worktree', 'add', '-q', '--detach', recycled.path);
+  assert.equal((await list(workspace)).body.worktrees.find(w => w.path === recycled.path).managed, false);
+  assert.equal((await cleanup(recycled.path)).status, 400);
+  assert.ok(fs.existsSync(path.join(recycled.path, '.git')));
+  const alias = path.join(path.dirname(tree.path), 'alias');
+  fs.symlinkSync(main, alias, 'dir');
+  assert.equal((await cleanup(alias)).status, 400);
+  assert.equal((await cleanup(path.dirname(tree.path))).status, 400);
+  repoGit(tree.path, 'add', '.');
+  repoGit(tree.path, 'commit', '-qm', 'retain this change');
+  const savedCommit = repoGit(tree.path, 'rev-parse', 'HEAD');
+  assert.equal((await cleanup(tree.path)).status, 200);
+  assert.equal(fs.existsSync(tree.path), false);
+  assert.equal(repoGit(main, 'rev-parse', tree.branch), savedCommit);
+  assert.equal((await list(workspace)).body.worktrees.some(w => w.path === tree.path), false);
+  assert.equal((await cleanup(tree.path)).status, 400);
+});
+
+test('invalid, bare and unborn repositories cannot silently run an unisolated request', async t => {
+  const { workspace, tmp, host, request } = await fixture(t);
+  const parent = host.store.createSession();
+  for (const prepare of [() => {}, () => repoGit(workspace, 'init', '-q')]) {
+    prepare();
+    assert.equal((await request('/api/worktrees', 'POST', { workspace })).status, 400);
+    assert.equal((await request('/api/sessions', 'POST', { workspace, isolatedWorktree: true })).status, 400);
+    const failed = await request('/api/sessions/' + parent.id + '/prompt', 'POST', { prompt: '#arena draft a plan', isolatedWorktree: true });
+    assert.equal(failed.status, 400);
+    assert.equal(parent.messages.length, 0);
+    assert.equal(host.store.state.sessions.length, 1);
+  }
+  const bare = path.join(tmp, 'bare.git');
+  repoGit(tmp, 'init', '--bare', '-q', bare);
+  assert.equal((await request('/api/worktrees', 'POST', { workspace: bare })).status, 400);
+  assert.equal((await request('/api/worktrees', 'POST', { workspace: path.join(workspace, '.git') })).status, 400);
+});
+
+test('isolated sessions, explicit delegates, forks and handoffs receive distinct real checkouts; busy cleanup is refused', async t => {
+  const { workspace, request, host } = await fixture(t);
+  initRepo(workspace);
+  const { body: made } = await request('/api/sessions', 'POST', { workspace, isolatedWorktree: true });
+  const parent = made.session;
+  assert.equal(parent.workspace, parent.worktree.path);
+  const route = '/api/sessions/' + parent.id;
+  const { children } = (await request(route + '/prompt', 'POST', { prompt: '#claude #codex Inspect this file' })).body;
+  const cleanup = target => request('/api/worktrees/cleanup', 'POST', { path: target });
+  assert.equal((await cleanup(children[0].workspace)).status, 409);
+  const fork = (await request(route + '/fork', 'POST', {})).body.session;
+  const handoff = (await request(route + '/handoff', 'POST', { targetHarness: 'codex' })).body.session;
+  const sessions = [parent, ...children, fork, handoff];
+  assert.equal(new Set(sessions.map(s => s.workspace)).size, sessions.length);
+  for (const s of sessions) {
+    assert.equal(s.projectWorkspace, workspace);
+    assert.equal(repoGit(s.workspace, 'branch', '--show-current'), s.worktree.branch);
+  }
+  await waitFor(() => sessions.every(s => host.store.getSession(s.id).status !== 'running'));
+  assert.equal((await cleanup(children[0].workspace)).status, 200);
+  assert.equal((await request('/api/sessions/' + children[0].id + '/prompt', 'POST', { prompt: 'Continue' })).status, 409);
+  const normal = host.store.createSession({ workspace });
+  const moved = (await request('/api/sessions/' + normal.id + '/prompt', 'POST', { prompt: 'Work separately', isolatedWorktree: true })).body.session;
+  assert.equal(moved.workspace, moved.worktree.path);
+  assert.equal(moved.projectWorkspace, workspace);
+});
+
+test('fork snapshots are inclusive, independent, optionally switch harness, and never resume the source provider or D-one task', async t => {
+  const { host, request, dataDir } = await fixture(t);
+  const parent = host.store.createSession({ title: 'Original', model: 'model-a', effort: 'max', doneTaskId: 'source-only' });
+  const first = host.store.appendMessage(parent.id, { role: 'user', content: 'First question' });
+  const turn = host.store.appendMessage(parent.id, { content: 'First answer', thoughts: 'Reason', tools: [{ name: 'Read' }] });
+  host.store.appendMessage(parent.id, { role: 'user', content: 'Later question' });
+  host.store.updateSession(parent.id, { externalConversationId: 'original-native-session' });
+  const fork = body => request('/api/sessions/' + parent.id + '/fork', 'POST', body);
+  const res = await fork({ upToMessageId: turn.id, harness: 'codex' });
+  assert.equal(res.status, 201);
+  const child = res.body.session;
+  assert.equal(child.parentId, parent.id);
+  assert.equal(child.forkedFromMessageId, turn.id);
+  assert.equal(child.harness, 'codex');
+  assert.equal(child.effort, 'max');
+  assert.equal(child.model, '');
+  assert.equal(child.doneTaskId, '');
+  assert.equal(child.externalConversationId, '');
+  assert.deepEqual(child.messages, [first, turn]);
+  host.store.getSession(child.id).messages[1].tools[0].name = 'changed only in fork';
+  assert.equal(turn.tools[0].name, 'Read');
+  assert.equal((await fork({ upToMessageId: first.id })).body.session.messages.length, 1);
+  assert.deepEqual((await fork({})).body.session.messages, parent.messages);
+  const total = host.store.state.sessions.length;
+  assert.equal((await fork({ upToMessageId: 'missing' })).status, 400);
+  assert.equal((await fork({ harness: 'missing' })).status, 400);
+  assert.equal(host.store.state.sessions.length, total);
+  assert.equal(new HostStore(dataDir).getSession(child.id).parentId, parent.id);
+});
+
+test('Markdown and JSON downloads include full delegated reasoning, tools and adopted answers without host settings', async t => {
+  const { host, request } = await fixture(t);
+  const parent = host.store.createSession({ title: 'A / review "猫"' });
+  const user = host.store.appendMessage(parent.id, { role: 'user', content: '#arena Explain the change' });
+  const notice = host.store.appendMessage(parent.id, { content: 'Parallel delegation', arena: true, delegationResults: [] });
+  const child = host.store.createSession({ harness: 'codex', parentId: parent.id, delegationMessageId: notice.id });
+  const answer = host.store.appendMessage(child.id, {
+    content: 'Implementation\n\n```js\nconst x = 1;\n```', thoughts: 'Check the inputs.', durationMs: 245,
+    tools: [{ id: 'tool1', name: 'read_file', status: 'done', durationMs: 48, summary: 'test/host.test.mjs' }],
+  });
+  host.store.updateDelegationResult(child, answer);
+  const route = '/api/sessions/' + parent.id;
+  const adoption = await request(route + '/arena/' + notice.id + '/adopt', 'POST', { childId: child.id, messageId: answer.id });
+  assert.equal(adoption.status, 200);
+  const fork = (await request(route + '/fork', 'POST', { upToMessageId: notice.id })).body.session;
+  assert.equal(fork.messages.at(-1).winner, undefined);
+  await request('/api/sessions/' + child.id, 'DELETE');
+  const base = 'http://127.0.0.1:' + host.port + route + '/export?format=';
+  for (const fmt of ['md', 'json']) {
+    const res = await fetch(base + fmt);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), new RegExp('^attachment; filename="[^"/]+\\.' + fmt + '"$'));
+    const text = await res.text();
+    assert.ok(!text.includes(host.token));
+    if (fmt === 'md') {
+      assert.match(res.headers.get('content-type'), /^text\/markdown/);
+      for (const part of [user.content, 'Delegation results', 'Reasoning', 'Tool steps', 'read_file', '48 ms', answer.thoughts, answer.content, 'Adopted winner']) {
+        assert.ok(text.includes(part), part);
+      }
+    } else {
+      assert.match(res.headers.get('content-type'), /^application\/json/);
+      const snapshot = JSON.parse(text);
+      assert.equal(snapshot.id, parent.id);
+      assert.equal(snapshot.messages[1].delegationResults[0].response.content, answer.content);
+      assert.deepEqual(snapshot.messages.at(-1).tools, answer.tools);
+      assert.equal(snapshot.doneBridge, undefined);
+    }
+  }
+  assert.equal((await fetch(base + 'html')).status, 400);
+  assert.equal((await request('/api/sessions/missing/export?format=json')).status, 404);
+  const snapshot = (await request('/api/sessions/' + fork.id + '/export?format=json')).body;
+  assert.equal(snapshot.messages.at(-1).delegationResults[0].response.thoughts, answer.thoughts);
+});
+
+test('real CLI adapter processes run in separate Git worktrees and receive full adopted or truncated fork context', async t => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cli-fixtures-'));
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + originalPath;
+  t.after(() => {
+    process.env.PATH = originalPath;
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+  const script = `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const harness = path.basename(process.argv[1]), args = process.argv.slice(2);
+if (args[0] === 'plugin' || args[0] === 'mcp') process.exit(0);
+const prompt = harness === 'claude' ? args[args.indexOf('-p') + 1] : args.at(-1);
+fs.writeFileSync('lane.json', JSON.stringify({ harness, prompt, args, cwd: process.cwd(), baseline: fs.readFileSync('source.txt', 'utf8') }));
+const answer = 'Full answer from ' + harness + ' ' + 'detail '.repeat(150) + 'END-' + harness;
+const emit = event => console.log(JSON.stringify(event));
+if (harness === 'agy') emit({ event: 'result', result: { status: 'SUCCESS', response: answer, conversation_id: 'provider-agy' } });
+if (harness === 'claude') {
+  emit({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Inspect file.' }, { type: 'tool_use', id: 'r', name: 'Read', input: { file_path: 'source.txt' } }] } });
+  emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r' }] } });
+  emit({ type: 'assistant', message: { content: [{ type: 'text', text: answer }] } });
+}
+if (harness === 'codex') {
+  emit({ type: 'item.started', item: { type: 'command_execution', id: 'c', command: 'git status' } });
+  emit({ type: 'item.completed', item: { type: 'command_execution', id: 'c', command: 'git status', exit_code: 0 } });
+  emit({ type: 'item.completed', item: { type: 'agent_message', id: 'a', text: answer } });
+}
+`;
+  for (const harness of ['agy', 'claude', 'codex']) fs.writeFileSync(path.join(bin, harness), script, { mode: 0o755 });
+  const { host, request, workspace } = await fixture(t, { demo: false });
+  initRepo(workspace);
+  fs.writeFileSync(path.join(workspace, 'source.txt'), 'local uncommitted edit\n');
+  const parent = host.store.createSession({ harness: 'agy' });
+  host.store.updateSession(parent.id, { externalConversationId: 'old-parent-provider-id' });
+  const route = '/api/sessions/' + parent.id;
+  const result = await request(route + '/prompt', 'POST', { prompt: '#arena inspect files', isolatedWorktree: true });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const { children, noticeId } = result.body;
+  assert.deepEqual(children.map(c => c.harness), ['agy', 'claude', 'codex']);
+  await waitFor(() => children.every(c => host.store.getSession(c.id).status !== 'running'));
+  for (const child of children) {
+    const trace = JSON.parse(fs.readFileSync(path.join(child.workspace, 'lane.json')));
+    assert.equal(trace.harness, child.harness);
+    assert.equal(trace.cwd, child.workspace);
+    assert.equal(trace.baseline, 'baseline\n');
+    assert.equal(trace.prompt, 'inspect files');
+    assert.equal(host.store.getSession(child.id).status, 'idle');
+  }
+  assert.ok(!fs.existsSync(path.join(workspace, 'lane.json')));
+  const winner = host.store.getSession(children[1].id);
+  const answer = winner.messages.at(-1);
+  assert.deepEqual(answer.tools.map(tool => [tool.name, tool.status]), [['Read', 'done']]);
+  const adopted = await request(route + '/arena/' + noticeId + '/adopt', 'POST', { childId: winner.id, messageId: answer.id });
+  const adoptedTurn = adopted.body.session.messages.at(-1);
+  assert.equal(adoptedTurn.content, answer.content);
+  await request(route + '/prompt', 'POST', { prompt: 'Parent-only follow-up' });
+  await waitFor(() => parent.status !== 'running');
+  const trace = JSON.parse(fs.readFileSync(path.join(workspace, 'lane.json')));
+  assert.ok(trace.prompt.includes(answer.content));
+  assert.ok(trace.prompt.endsWith('Parent-only follow-up'));
+  assert.ok(!trace.args.includes('old-parent-provider-id'));
+  assert.equal(parent.messages.at(-2).content, 'Parent-only follow-up');
+  const fork = (await request(route + '/fork', 'POST', { upToMessageId: adoptedTurn.id, harness: 'codex', isolatedWorktree: true })).body.session;
+  await request('/api/sessions/' + fork.id + '/prompt', 'POST', { prompt: 'Continue this fork' });
+  await waitFor(() => host.store.getSession(fork.id).status !== 'running');
+  const forkTrace = JSON.parse(fs.readFileSync(path.join(fork.workspace, 'lane.json')));
+  assert.ok(forkTrace.prompt.includes(answer.content));
+  assert.ok(forkTrace.prompt.endsWith('Continue this fork'));
+  assert.ok(!forkTrace.prompt.includes('Parent-only follow-up'));
+  assert.equal(fs.readFileSync(path.join(workspace, 'source.txt'), 'utf8'), 'local uncommitted edit\n');
+});
+
+test('forking a streaming turn freezes partial reasoning, tools and delegation cards without later output leaking in', async t => {
+  const { host, request } = await fixture(t);
+  const source = host.store.createSession();
+  const turn = host.store.appendMessage(source.id, { content: 'Partial', thoughts: 'Checking', status: 'running',
+    tools: [{ id: 't', name: 'read', status: 'running' }] });
+  const fork = (await request('/api/sessions/' + source.id + '/fork', 'POST', { upToMessageId: turn.id })).body.session;
+  assert.equal(fork.status, 'idle');
+  assert.equal(fork.messages[0].status, 'stopped');
+  assert.equal(fork.messages[0].tools[0].status, 'stopped');
+  assert.equal(turn.tools[0].status, 'running');
+
+  const result = (await request('/api/sessions/' + source.id + '/prompt', 'POST', { prompt: '#arena Compare snapshots' })).body;
+  const captured = (await request('/api/sessions/' + source.id + '/fork', 'POST', { upToMessageId: result.noticeId })).body.session;
+  const cards = captured.messages.at(-1).delegationResults;
+  assert.equal(cards.length, 3);
+  assert.ok(cards.every(c => c.status === 'stopped' && c.response.status === 'stopped'));
+  await waitFor(() => result.children.every(c => host.store.getSession(c.id).status === 'idle'));
+  const saved = (await request('/api/sessions/' + captured.id + '/export?format=json')).body;
+  assert.deepEqual(saved.messages.at(-1).delegationResults, cards);
+  assert.ok(source.messages.at(-1).delegationResults.every(c => c.status === 'done'));
+});
+
+test('D-one dispatch from an isolated Changes workspace keeps task execution on a separate branch', async t => {
+  const { workspace, host, request } = await fixture(t);
+  initRepo(workspace);
+  const parent = (await request('/api/sessions', 'POST', { isolatedWorktree: true })).body.session;
+  const bridge = http.createServer((req, res) => {
+    req.resume();
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ jsonrpc: '2.0', result: { content: [{ text: '{"ok":true}' }] } }));
+  });
+  await new Promise(resolve => bridge.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => bridge.close(resolve)));
+  host.store.state.doneBridge = { endpoint: 'http://127.0.0.1:' + bridge.address().port, autoLoadLocalConfig: false };
+  const result = await request('/api/done/run', 'POST', { taskId: 'isolated-task', text: 'Review the plan', workspace: parent.workspace });
+  assert.equal(result.status, 201);
+  const task = result.body.session;
+  assert.equal(task.projectWorkspace, workspace);
+  assert.notEqual(task.workspace, parent.workspace);
+  assert.equal(repoGit(task.workspace, 'branch', '--show-current'), task.worktree.branch);
+  await waitFor(() => host.store.getSession(task.id).doneSync === 'synced');
 });

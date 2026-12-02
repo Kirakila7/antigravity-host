@@ -1,7 +1,9 @@
-import { $, esc, icon, badge, baseName, pref, savePref, api, copyText, notify, guarded } from './ui.js';
+import { $, esc, icon, badge, baseName, pref, savePref, api, copyText, downloadTranscript, notify, guarded } from './ui.js';
 import { createTimeline, renderSessions } from './conversations.js';
 import { createInspector } from './inspector.js';
 import { createPalette } from './palette.js';
+import { createArena } from './arena.js';
+import { activity, estimateNote, statsText } from './telemetry.js';
 
 const root = document.documentElement;
 const url = new URL(location.href);
@@ -16,6 +18,13 @@ const draftKey = () => state.activeId || 'new:' + state.workspace;
 const defaults = { harness: 'agy', mode: 'auto', effort: 'high', sandbox: true };
 const harnessDrafts = new Map();
 const timeline = createTimeline(state);
+const arena = createArena(state, async (parentId, noticeId, childId, messageId) => {
+  const { session } = await api(`/api/sessions/${parentId}/arena/${noticeId}/adopt`, 'POST', { childId, messageId });
+  const local = state.sessions.find(s => s.id === parentId);
+  if (!local?.messages.some(m => m.adoptedFrom?.noticeId === noticeId)) upsert(session);
+  chooseSession(parentId);
+  notify('Winner adopted in the parent conversation');
+});
 const inspector = createInspector(state, active, openSession);
 const input = $('#promptInput');
 const narrow = matchMedia('(max-width: 880px)');
@@ -26,6 +35,8 @@ let dirty = new Set();
 const acknowledging = new Set();
 const activeTab = () => pref('tab_' + root.dataset.view, root.dataset.view === 'native' ? 'artifacts' : 'ecosystem');
 const currentWorkspace = () => active()?.workspace || state.workspace;
+let newIsolation = pref('new_isolation', 'false') === 'true';
+const isolateDraft = () => Boolean(active()?.worktree) || (sessionStorage.getItem('agy_isolate_' + draftKey()) ?? String(!active() && newIsolation)) === 'true';
 
 function rememberDraft() {
   const key = 'agy_draft_' + draftKey();
@@ -36,15 +47,16 @@ function upsert(session) {
   const i = state.sessions.findIndex(s => s.id === session.id);
   if (i < 0) state.sessions.unshift(session);
   else state.sessions[i] = session;
-  if (!state.workspaces.includes(session.workspace)) state.workspaces.push(session.workspace);
+  const project = session.projectWorkspace || session.workspace;
+  if (!state.workspaces.includes(project)) state.workspaces.push(project);
 }
 function sidebar() {
-  $('#wsPath').textContent = baseName(currentWorkspace());
+  $('#wsPath').textContent = baseName(active()?.projectWorkspace || currentWorkspace());
   $('#switchWsBtn').title = currentWorkspace();
   renderSessions(state, root.dataset.view, folded);
 }
 function syncSendButton() {
-  $('#sendBtn').disabled = sending || !state.boot || !input.value.trim();
+  $('#sendBtn').disabled = sending || !state.boot || !input.value.trim() || active()?.worktree?.released === true;
 }
 function syncComposer() {
   const s = active(), settings = s || defaults;
@@ -55,7 +67,12 @@ function syncComposer() {
   $('#sandboxBtn').innerHTML = icon(settings.sandbox ? 'lock' : 'unlock');
   $('#sandboxBtn').setAttribute('aria-pressed', String(settings.sandbox));
   $('#sandboxBtn').title = 'Antigravity CLI sandbox ' + (settings.sandbox ? 'on' : 'off');
-  $('#composerStatus').textContent = (state.demo || harness === 'demo' ? 'Demo · ' : '') + (state.harnesses[harness]?.label || 'Antigravity');
+  $('#newIsolationBtn').setAttribute('aria-pressed', String(newIsolation));
+  $('#worktreeBtn').setAttribute('aria-pressed', String(isolateDraft()));
+  $('#worktreeBtn').disabled = Boolean(s?.worktree) || sending;
+  $('#worktreeBtn').title = s?.worktree ? s.worktree.branch + (s.worktree.released ? ' · removed' : ' · isolated session')
+    : 'Isolated Worktree · start from committed HEAD, one branch per agent';
+  $('#composerStatus').textContent = (state.demo || s?.simulated || harness === 'demo' ? 'Demo · ' : '') + (state.harnesses[harness]?.label || 'Antigravity');
   $('#stopBtn').hidden = s?.status !== 'running';
   $('#sendBtn').hidden = s?.status === 'running';
   syncSendButton();
@@ -63,11 +80,12 @@ function syncComposer() {
 function renderThread(withMessages = true) {
   const s = active();
   $('#activeTitle').textContent = s?.title || (root.dataset.view === 'native' ? 'New conversation' : 'New session');
-  $('#threadWorkspace').textContent = baseName(currentWorkspace());
+  $('#threadWorkspace').textContent = s?.worktree ? s.worktree.branch + (s.worktree.released ? ' · removed' : '') : baseName(currentWorkspace());
   $('#activeHarnessChip').innerHTML = s ? badge(s.harness, state.harnesses) : '';
   $('#threadMenuBtn').hidden = !s;
   $('#threadPinText').textContent = s?.pinned ? 'Unpin conversation' : 'Pin conversation';
   if (withMessages) timeline.sync(s);
+  refreshActivity();
   syncComposer();
   if (withMessages) inspector.contextChanged();
 }
@@ -88,7 +106,7 @@ function chooseSession(id, messageId, workspace = state.workspace) {
   if (state.activeId !== id || (!id && state.workspace !== workspace)) {
     rememberDraft();
     state.activeId = id;
-    state.workspace = s?.workspace || workspace;
+    state.workspace = s?.projectWorkspace || s?.workspace || workspace;
     savePref('session', id || '');
     input.value = sessionStorage.getItem('agy_draft_' + draftKey()) || '';
   }
@@ -117,7 +135,7 @@ async function patchSession(id, patch) {
 async function createSession(settings = {}) {
   if (!state.boot) throw new Error('Waiting for the host to connect.');
   const res = await api('/api/sessions', 'POST', {
-    workspace: currentWorkspace(), harness: $('#harnessSelect').value || defaults.harness,
+    workspace: active()?.projectWorkspace || currentWorkspace(), harness: $('#harnessSelect').value || defaults.harness,
     effort: $('#effortSelect').value, mode: $('#modeSelect').value,
     sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true', ...settings,
   });
@@ -125,13 +143,22 @@ async function createSession(settings = {}) {
   return res.session;
 }
 async function newSession() {
-  await createSession();
+  await createSession({ isolatedWorktree: newIsolation });
   input.focus();
 }
+$('#newIsolationBtn').onclick = () => {
+  newIsolation = !newIsolation;
+  savePref('new_isolation', String(newIsolation));
+  syncComposer();
+};
+$('#worktreeBtn').onclick = () => {
+  sessionStorage.setItem('agy_isolate_' + draftKey(), String(!isolateDraft()));
+  syncComposer();
+};
 async function switchWorkspace(path) {
   const res = await api('/api/workspaces', 'POST', { path });
   state.workspaces = res.workspaces;
-  const recent = state.sessions.filter(s => s.workspace === res.activeWorkspace).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const recent = state.sessions.filter(s => (s.projectWorkspace || s.workspace) === res.activeWorkspace).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   chooseSession(recent?.id || null, null, res.activeWorkspace);
 }
 function closePopovers() {
@@ -282,7 +309,7 @@ function insertHarness(id) {
   input.focus();
 }
 function hashMenu(filter = '') {
-  const items = Object.values(state.harnesses).filter(h => (h.id + ' ' + h.label).toLowerCase().includes(filter.toLowerCase()));
+  const items = [{ id: 'arena', label: 'Compare side-by-side' }, ...Object.values(state.harnesses)].filter(h => (h.id + ' ' + h.label).toLowerCase().includes(filter.toLowerCase()));
   $('#hashMenu').innerHTML = items.map(h => `<button type="button" data-hash="${esc(h.id)}"><strong>#${esc(h.id)}</strong><span>${esc(h.label)}</span></button>`).join('');
   $('#hashMenu').hidden = !items.length;
 }
@@ -308,11 +335,11 @@ input.onkeydown = e => {
 };
 async function send(raw, sample = false) {
   const text = raw.trim();
-  if (!text || sending || active()?.status === 'running' || !state.boot) return;
+  if (!text || sending || active()?.status === 'running' || active()?.worktree?.released || !state.boot) return;
   const initialKey = draftKey();
   const settings = {
     harness: $('#harnessSelect').value, effort: $('#effortSelect').value,
-    mode: $('#modeSelect').value, sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true',
+    mode: $('#modeSelect').value, sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true', isolatedWorktree: isolateDraft(),
   };
   sending = true;
   syncComposer();
@@ -323,7 +350,8 @@ async function send(raw, sample = false) {
       if (!sample) { input.value = raw; rememberDraft(); }
     }
     $('#messages').scrollTop = $('#messages').scrollHeight;
-    await api('/api/sessions/' + s.id + '/prompt', 'POST', { prompt: text, ...settings });
+    const result = await api('/api/sessions/' + s.id + '/prompt', 'POST', { prompt: text, ...settings });
+    if (result.arena && state.activeId === s.id) openCompare(result);
     harnessDrafts.delete(s.id);
     if (!sample) {
       if (sessionStorage.getItem('agy_draft_' + initialKey) === raw) sessionStorage.removeItem('agy_draft_' + initialKey);
@@ -334,7 +362,37 @@ async function send(raw, sample = false) {
 }
 $('#composerForm').onsubmit = guarded(e => { e.preventDefault(); return send(input.value); });
 $('#stopBtn').onclick = guarded(() => api('/api/sessions/' + state.activeId + '/stop', 'POST'));
+function openCompare({ session, noticeId, children }) {
+  for (const child of children) if (!state.sessions.some(s => s.id === child.id)) upsert(child);
+  if (!active()?.messages.find(m => m.id === noticeId)?.arena) upsert(session);
+  renderThread();
+  arena.open(session.id, noticeId);
+}
+async function compare(noticeId) {
+  const s = active();
+  if (s.messages.find(m => m.id === noticeId)?.arena) return arena.open(s.id, noticeId);
+  const result = await api(`/api/sessions/${s.id}/arena/${noticeId}/compare`, 'POST', { isolatedWorktree: isolateDraft() });
+  if (state.activeId === s.id) openCompare(result);
+}
 $('#messages').onclick = guarded(e => {
+  const compareId = e.target.closest('[data-compare]')?.dataset.compare;
+  if (compareId) return compare(compareId);
+  const fork = e.target.closest('[data-fork], [data-fork-harness]');
+  if (fork) {
+    const s = active(), isolatedWorktree = isolateDraft();
+    const createFork = async harness => {
+      const { session } = await api('/api/sessions/' + s.id + '/fork', 'POST', {
+        upToMessageId: fork.dataset.fork || fork.dataset.forkHarness, harness, isolatedWorktree,
+      });
+      openSession(session);
+      input.focus();
+    };
+    if (fork.hasAttribute('data-fork-harness')) {
+      return formDialog({ title: 'Fork from here', selection: s.harness, submit: 'Create fork' }, (_, harness) => createFork(harness));
+    }
+    fork.disabled = true;
+    return createFork(s.harness).finally(() => { fork.disabled = false; });
+  }
   const sample = e.target.closest('[data-sample]'), jump = e.target.closest('[data-jump-thread]');
   if (sample) return send(sample.dataset.sample, true);
   if (jump) chooseSession(jump.dataset.jumpThread);
@@ -383,6 +441,7 @@ document.addEventListener('click', guarded(e => {
   if (action === 'theme') toggleTheme();
   if (action === 'qr') showQr();
   if (action === 'handoff') handoff();
+  if (s && ['export-md', 'export-json'].includes(action)) return downloadTranscript(s.id, action.slice(7));
   if (action === 'pin' && s) return patchSession(s.id, { pinned: !s.pinned });
   if (action === 'rename' && s) formDialog({ title: 'Rename conversation', label: 'Title', value: s.title, submit: 'Save' }, title => patchSession(s.id, { title }));
   if (action === 'delete' && s) formDialog({ title: 'Delete conversation?', note: 'This removes “' + s.title + '” and its child threads.', submit: 'Delete' }, () => api('/api/sessions/' + s.id, 'DELETE'));
@@ -390,6 +449,9 @@ document.addEventListener('click', guarded(e => {
 
 const palette = createPalette(state, () => [
   { label: 'New Session', glyph: 'plus', run: newSession },
+  { label: 'Compare side-by-side · #arena', glyph: 'studio', run: () => insertHarness('arena') },
+  ...(active() ? ['md', 'json'].map(format => ({ label: format === 'md' ? 'Export Markdown' : 'Export JSON',
+    glyph: 'file', run: () => downloadTranscript(state.activeId, format) })) : []),
   { label: 'Switch UI Mode', detail: root.dataset.view === 'studio' ? 'Antigravity Native · Alt+V' : 'Studio · Alt+V', glyph: 'studio', run: () => setView() },
   { label: 'Toggle Dark / Paper Theme', glyph: 'sun', run: toggleTheme },
   { label: 'Toggle Flat / Mica Floating Surface', detail: 'Studio surface', glyph: 'layers', run: () => {
@@ -425,14 +487,42 @@ function connection(online) {
   $('#connectionDot').classList.toggle('connected', online);
   $('#connectionLabel').textContent = online ? state.demo ? 'Demo host' : state.boot?.hostMode === 'lan' ? 'LAN host' : 'Local host' : 'Reconnecting…';
 }
+function refreshActivity() {
+  const hud = $('#turnHud');
+  const messages = active()?.messages || [];
+  let latest, live;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'assistant') continue;
+    const running = m.status === 'running' || m.delegationResults?.some(r => r.status === 'running');
+    if (!latest || running) {
+      const stats = activity(m, state.sessions);
+      latest ??= stats;
+      if (running) { timeline.metrics(m, stats); live ??= stats; }
+    }
+  }
+  const stats = live || latest;
+  hud.hidden = !stats;
+  if (stats) {
+    hud.classList.toggle('live', stats.running);
+    hud.title = estimateNote;
+    const value = statsText(stats);
+    if (hud.textContent !== value) hud.textContent = value;
+  }
+  arena.refresh();
+}
+setInterval(() => {
+  if (!document.hidden && (active()?.status === 'running' || $('#turnHud').classList.contains('live'))) refreshActivity();
+}, 500);
 function streamUpdate(sid, mid) {
-  if (sid !== state.activeId) return;
-  dirty.add(mid);
+  if (sid === state.activeId) dirty.add(mid);
+  else if (!$('#arenaDialog').open && !active()?.messages.some(m => m.delegationResults?.some(r => r.childId === sid))) return;
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;
-    timeline.sync(active(), dirty);
+    if (dirty.size) timeline.sync(active(), dirty);
     dirty.clear();
     inspector.renderArtifacts();
+    refreshActivity();
   });
 }
 function connect() {
@@ -458,6 +548,7 @@ function connect() {
     upsert(session);
     sidebar();
     if (session.id === state.activeId) { renderThread(!changedFields); acknowledge(); }
+    else if ($('#arenaDialog').open) refreshActivity();
   }
   on('session_created', update);
   on('session_updated', update);
@@ -489,7 +580,7 @@ async function boot() {
     const saved = pref('session', null);
     const initial = saved === '' ? null : state.sessions.find(s => s.id === saved) || state.sessions[0];
     state.activeId = initial?.id || null;
-    if (initial) state.workspace = initial.workspace;
+    if (initial) state.workspace = initial.projectWorkspace || initial.workspace;
     input.value = sessionStorage.getItem('agy_draft_' + draftKey()) || '';
     const options = Object.values(state.harnesses).map(h => `<option value="${esc(h.id)}">${esc(h.short)}</option>`).join('');
     $('#harnessSelect').innerHTML = $('#editSelect').innerHTML = options;

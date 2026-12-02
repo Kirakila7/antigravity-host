@@ -33,6 +33,7 @@ export function parseStreamJsonLine(line) {
       }};
     }
     if (step.text_delta && step.step_type === 'agent_response') return { type: 'delta', conversationId, text: step.text_delta };
+    if (step.text_delta && ['thought', 'thinking', 'reasoning'].includes(step.step_type)) return { type: 'thought', conversationId, text: step.text_delta };
     return { type: 'meta', conversationId };
   }
   if (obj.event === 'result' && obj.result) {
@@ -85,6 +86,45 @@ export function parseStreamJsonLine(line) {
   return null;
 }
 
+// Each native record may carry several content blocks. Keep tool results keyed
+// to their starts and never render a provider's JSON envelope as answer text.
+export function harnessEvents(harness, line) {
+  if (harness === 'agy') {
+    const event = parseStreamJsonLine(line);
+    return event ? [event] : null;
+  }
+  let record;
+  try { record = JSON.parse(line); } catch { return null; }
+  if (!record) return [];
+  if (harness === 'claude') {
+    const events = record.session_id ? [{ type: 'meta', conversationId: record.session_id }] : [];
+    for (const block of Array.isArray(record.message?.content) ? record.message.content : []) {
+      if (!block) continue;
+      if (record.type === 'assistant' && block.type === 'text' && block.text) events.push({ type: 'delta', text: block.text });
+      if (record.type === 'assistant' && block.type === 'thinking' && block.thinking) events.push({ type: 'thought', text: block.thinking });
+      if (block.type === 'tool_use') {
+        const input = block.input || {};
+        events.push({ type: 'tool', tool: { id: block.id, name: block.name, status: 'running',
+          summary: String(input.file_path || input.command || input.pattern || '').slice(0, 160) } });
+      }
+      if (block.type === 'tool_result') events.push({ type: 'tool', tool: { id: block.tool_use_id, status: block.is_error ? 'error' : 'done' } });
+    }
+    if (record.type === 'result') events.push({ type: 'final', text: record.result || '', error: record.is_error ? record.result || 'Claude run failed' : '' });
+    return events;
+  }
+  if (record.type === 'thread.started') return [{ type: 'meta', conversationId: record.thread_id }];
+  if (record.type === 'turn.failed') return [{ type: 'final', text: '', error: record.error?.message || 'Codex run failed' }];
+  const item = record.item;
+  if (!item || !['item.started', 'item.updated', 'item.completed'].includes(record.type)) return [];
+  const done = record.type === 'item.completed';
+  if (item.type === 'agent_message' || item.type === 'reasoning') {
+    return done && item.text ? [{ type: item.type === 'reasoning' ? 'thought' : 'delta', text: item.text }] : [];
+  }
+  const summary = item.command || item.tool || item.query || (Array.isArray(item.changes) ? item.changes.map(c => c?.path).join(', ') : '');
+  return [{ type: 'tool', tool: { id: item.id, name: item.type, summary: String(summary).slice(0, 160),
+    status: item.status === 'failed' || item.exit_code > 0 ? 'error' : done ? 'done' : 'running' } }];
+}
+
 function buildCliCommand(harness, binPath, prompt, session) {
   if (harness === 'agy') {
     const args = ['--print', '--output-format', 'stream-json'];
@@ -101,11 +141,11 @@ function buildCliCommand(harness, binPath, prompt, session) {
   if (harness === 'claude') {
     return {
       bin: binPath,
-      args: ['-p', prompt, '--output-format', 'text', '--allowedTools', 'Read,Write,Edit,Glob,Grep'],
+      args: ['-p', prompt, '--verbose', '--output-format', 'stream-json', '--allowedTools', 'Read,Write,Edit,Glob,Grep'],
     };
   }
   if (harness === 'codex') {
-    return { bin: binPath, args: ['exec', prompt] };
+    return { bin: binPath, args: ['exec', '--json', '--', prompt] };
   }
   if (harness === 'gemini') {
     return { bin: binPath, args: ['-p', prompt] };
@@ -176,15 +216,8 @@ export function startHarnessRun({
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
 
-  function acceptLine(line) {
-    const ev = parseStreamJsonLine(line);
-    if (!ev) {
-      if (line.trim() && !/^[IE]\d{4}\s/.test(line.trim())) {
-        fullText += line + '\n';
-        onDelta(line + '\n');
-      }
-      return;
-    }
+  const structured = ['agy', 'claude', 'codex'].includes(harness);
+  function acceptEvent(ev) {
     if (ev.conversationId && ev.conversationId !== convId) {
       convId = ev.conversationId;
       onMeta({ conversationId: convId });
@@ -198,8 +231,14 @@ export function startHarnessRun({
     }
   }
 
+  function acceptLine(line) {
+    const events = harnessEvents(harness, line);
+    if (events) events.forEach(acceptEvent);
+    else if (line.trim() && !/^[IE]\d{4}\s/.test(line.trim())) acceptEvent({ type: 'delta', text: line + '\n' });
+  }
+
   child.stdout.on('data', chunk => {
-    if (harness === 'agy') {
+    if (structured) {
       const lines = (lineBuf + chunk).split('\n');
       lineBuf = lines.pop();
       for (const line of lines) acceptLine(line);
@@ -219,7 +258,7 @@ export function startHarnessRun({
       resolve({ ok: false, text: fullText, thoughts: fullThoughts, tools, conversationId: convId, error: err.message });
     });
     child.on('close', code => {
-      if (lineBuf.trim() && harness === 'agy') acceptLine(lineBuf);
+      if (lineBuf.trim() && structured) acceptLine(lineBuf);
       if (aborted) {
         resolve({ ok: false, text: fullText, thoughts: fullThoughts, tools, conversationId: convId, error: '已手动停止运行' });
         return;
@@ -247,7 +286,19 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
   const wait = ms => delay(ms, undefined, { signal: controller.signal });
   const conversationId = session.externalConversationId || 'demo-' + session.id;
   const done = (async () => {
-    const thoughts = 'Checking the session schema, tracing its update path, and preparing a regression check.';
+    const profile = {
+      claude: {
+        thoughts: 'Reviewing the migration boundary and checking which saved fields must survive.',
+        plan: '1. Inspect an older session.\n2. Preserve existing values during migration.\n3. Review the restored transcript.',
+        summary: 'Existing flags take precedence over new defaults, so pinned conversations stay pinned.',
+      },
+      codex: {
+        thoughts: 'Starting with a failing round-trip check for a saved session that predates unread flags.',
+        plan: '1. Load a minimal legacy fixture.\n2. Assert default flags.\n3. Save and reopen the session.',
+        summary: 'A round-trip test covers both missing flags and explicit values.',
+      },
+    }[harness];
+    const thoughts = profile?.thoughts || 'Checking the session schema, tracing its update path, and preparing a regression check.';
     const tools = [];
     let text = '';
     try {
@@ -267,11 +318,11 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
         tools.push(result);
         onTool(result);
       }
-      const subject = prompt.split('\n')[0].slice(0, 100);
+      const subject = prompt.split('[Current user request]\n\n').at(-1).split('\n')[0].slice(0, 100);
       for (const chunk of [
         `Demo walkthrough for “${subject}”.\n\n`,
-        '## Implementation plan\n1. Read the saved session and keep existing fields.\n2. Add defaults for pin and unread state.\n3. Check the load and save round trip.\n\n',
-        '## Code summary\nThe session loader fills in missing flags before restoring saved values.\n\n',
+        '## Implementation plan\n' + (profile?.plan || '1. Read the saved session and keep existing fields.\n2. Add defaults for pin and unread state.\n3. Check the load and save round trip.') + '\n\n',
+        '## Code summary\n' + (profile?.summary || 'The session loader fills in missing flags before restoring saved values.') + '\n\n',
         '```js\nconst restoreSession = saved => ({\n  pinned: false,\n  unread: false,\n  ...saved,\n});\n```',
       ]) {
         await wait(110);

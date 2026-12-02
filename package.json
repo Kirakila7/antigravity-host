@@ -1,6 +1,6 @@
 {
   "name": "antigravity-host",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "AntigravityHost — One local Host for Google Antigravity (agy) + Claude Code, Codex, Grok, Muse, DSH. Desktop Web, Mobile PWA, Native macOS Shell, # parallel delegation, cross-harness handoff, and D-one MCP sync.",
   "type": "module",
   "dependencies": {},

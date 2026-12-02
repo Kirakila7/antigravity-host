@@ -3,6 +3,7 @@ import { extractArtifacts, colorDiff, renderMarkdown } from './markdown.js';
 
 export function createInspector(state, active, openSession) {
   let tab, gitRequest = 0, diffRequest = 0, gitWorkspace, selectedFile, diff, linesVisible;
+  let member = '', gitLoading = false, fileListHTML;
   let artifacts = [], artifactHTML, artifactSession, taskRequest = 0, tasks = [];
   const tasksPending = new Set(), artifactCache = new Map();
   const workspace = () => active()?.workspace || state.workspace;
@@ -60,17 +61,21 @@ export function createInspector(state, active, openSession) {
       ${lines.length > linesVisible ? '<button class="secondary" data-more-lines>Show more lines</button>' : ''}
       ${diff.truncated ? '<p class="muted">Output truncated at the size limit.</p>' : ''}`;
   }
-  async function openFile(file) {
+  function gitQuery(extra = {}) {
+    return new URLSearchParams({ workspace: workspace(), ...(member && { worktree: member }), ...extra });
+  }
+  async function openFile(file, refresh = false) {
     selectedFile = file;
-    diff = null;
     const request = ++diffRequest;
-    $('#diffViewer').textContent = 'Loading diff…';
+    if (!refresh) { diff = null; $('#diffViewer').textContent = 'Loading diff…'; }
     for (const btn of $('#gitFiles').querySelectorAll('button')) btn.setAttribute('aria-pressed', String(btn.dataset.file === file));
     try {
-      const result = await api('/api/git/diff?' + new URLSearchParams({ workspace: workspace(), file }));
+      const result = await api('/api/git/diff?' + gitQuery({ file }));
       if (request !== diffRequest) return;
+      if (refresh && diff && diff.diff === result.diff && diff.preview === result.preview && diff.kind === result.kind &&
+          diff.staged === result.staged && diff.unstaged === result.unstaged && diff.truncated === result.truncated) return;
       diff = result;
-      linesVisible = 250;
+      if (!refresh || !linesVisible) linesVisible = 250;
       renderDiff();
     } catch (err) {
       if (request === diffRequest) $('#diffViewer').textContent = err.message;
@@ -79,25 +84,54 @@ export function createInspector(state, active, openSession) {
   async function refreshGit() {
     const ws = workspace(), request = ++gitRequest;
     if (!ws) return;
+    gitLoading = true;
     if (gitWorkspace !== ws) {
       gitWorkspace = ws;
+      member = '';
+      fileListHTML = null;
       ++diffRequest;
       diff = selectedFile = null;
       $('#gitBranch').textContent = 'Changes';
       $('#gitFiles').textContent = 'Reading workspace…';
+      $('.worktree-picker').hidden = true;
       renderDiff();
     }
     try {
-      const git = await api('/api/git?' + new URLSearchParams({ workspace: ws }));
+      const git = await api('/api/git?' + gitQuery());
       if (request !== gitRequest || workspace() !== ws || tab !== 'changes') return;
       $('#gitBranch').textContent = git.isRepo ? git.branch : 'Changes';
       const files = git.files || [];
-      $('#gitFiles').innerHTML = files.length ? files.map(f => `<button class="file-row" data-file="${esc(f.path)}" title="${esc(f.path)}"><code>${esc(f.status.trim())}</code><span>${esc(f.path)}</span>${icon('chevron')}</button>`).join('') + (git.truncated ? '<p>File listing truncated.</p>' : '')
-        : empty('branch', git.isRepo ? 'Working tree clean' : 'No Git repository', ws);
-      if (files.some(f => f.path === selectedFile)) await openFile(selectedFile);
+      const html = files.length ? files.map(f => `<button class="file-row" data-file="${esc(f.path)}" title="${esc(f.path)}"><code>${esc(f.status.trim())}</code><span>${esc(f.path)}</span>${icon('chevron')}</button>`).join('') + (git.truncated ? '<p>File listing truncated.</p>' : '')
+        : empty('branch', git.isRepo ? 'Working tree clean' : 'No Git repository', member || ws);
+      if (html !== fileListHTML) { $('#gitFiles').innerHTML = html; fileListHTML = html; }
+      if (files.some(f => f.path === selectedFile)) await openFile(selectedFile, true);
       else { ++diffRequest; selectedFile = diff = null; renderDiff(); }
-    } catch (err) { if (request === gitRequest) $('#gitFiles').textContent = err.message; }
+      if (git.isRepo) {
+        const { worktrees } = await api('/api/worktrees?' + new URLSearchParams({ workspace: ws }));
+        if (request !== gitRequest || workspace() !== ws || tab !== 'changes') return;
+        const picker = $('#gitWorktree');
+        const options = worktrees.map(t => `<option value="${esc(t.current ? '' : t.path)}" title="${esc(t.path)}">${esc(t.branch)} · ${t.changedFileCount ?? '—'} changed${t.current ? ' · current' : ''}</option>`).join('');
+        if (picker.innerHTML !== options) { picker.innerHTML = options; picker.value = member; }
+        $('.worktree-picker').hidden = worktrees.length <= 1;
+      } else $('.worktree-picker').hidden = true;
+    } catch (err) {
+      if (request !== gitRequest) return;
+      if (member) { chooseMember(''); return; }
+      fileListHTML = null;
+      $('#gitFiles').textContent = err.message;
+    } finally { if (request === gitRequest) gitLoading = false; }
   }
+  function chooseMember(next) {
+    member = next;
+    ++diffRequest;
+    selectedFile = diff = null;
+    renderDiff();
+    void refreshGit();
+  }
+  $('#gitWorktree').onchange = e => chooseMember(e.target.value);
+  setInterval(() => {
+    if (tab === 'changes' && !gitLoading && !document.hidden && !$('#inspector').inert) void refreshGit();
+  }, 3000);
   $('#gitFiles').onclick = e => {
     const btn = e.target.closest('[data-file]');
     if (btn) void openFile(btn.dataset.file);
@@ -161,7 +195,7 @@ export function createInspector(state, active, openSession) {
       if (tab === 'artifacts') renderArtifacts();
       if (tab === 'done') renderTasks();
     },
-    runFinished(ws) { if (tab === 'changes' && ws === workspace()) void refreshGit(); },
+    runFinished(ws) { if (tab === 'changes' && (ws === workspace() || ws === member)) void refreshGit(); },
     taskSynced(result) {
       if (result.ok === false) notify('D-one could not check off the task: ' + result.error);
       if (tab === 'done') void refreshTasks();

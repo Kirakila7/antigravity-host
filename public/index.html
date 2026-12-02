@@ -39,7 +39,8 @@
     <aside class="sidebar" id="sidebar" aria-labelledby="sidebarTitle">
       <header class="panel-heading"><h2 id="sidebarTitle"><span class="studio-only">Sessions</span><span class="native-only">Conversations</span></h2><button class="icon-btn mobile" data-close-drawer aria-label="Close conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
       <button id="switchWsBtn" class="workspace-switch" title="Select workspace"><svg class="ico" aria-hidden="true"><use href="/icons.svg#folder"/></svg><span id="wsPath" class="ellipsis">Select workspace</span><svg class="ico" aria-hidden="true"><use href="/icons.svg#down"/></svg></button>
-      <button class="new-session" id="newSessionBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span class="studio-only">New session</span><span class="native-only">New conversation</span></button>
+      <div class="new-session-tools"><button class="new-session" id="newSessionBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span class="studio-only">New session</span><span class="native-only">New conversation</span></button>
+        <button class="isolation-btn" id="newIsolationBtn" aria-label="Isolated Worktree for new sessions" aria-pressed="false" title="Isolated Worktree for new sessions · branch from HEAD"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg></button></div>
       <nav class="session-list" id="sessionList" aria-label="Session list"></nav>
       <footer class="side-footer">
         <div class="connection"><i class="live-dot" id="connectionDot"></i><span id="connectionLabel" role="status">Connecting…</span><span class="version" id="version"></span></div>
@@ -50,13 +51,16 @@
     <main class="main" id="main">
       <header class="thread-head">
         <button id="openSidebarBtn" class="icon-btn mobile" aria-label="Open conversations" aria-controls="sidebar" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#menu"/></svg></button>
-        <div class="thread-title"><span class="breadcrumb" id="threadWorkspace"></span><h1 id="activeTitle">New session</h1></div>
+        <div class="thread-title"><span class="breadcrumb" id="threadWorkspace"></span><h1 id="activeTitle">New session</h1><small id="turnHud" hidden></small></div>
         <span id="activeHarnessChip" class="harness-badge"></span>
         <div class="menu-wrap">
           <button id="threadMenuBtn" class="icon-btn" title="Conversation actions" aria-label="Conversation actions" aria-expanded="false" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#more"/></svg></button>
           <div id="threadMenu" class="popover thread-menu" hidden>
             <button data-action="rename"><svg class="ico" aria-hidden="true"><use href="/icons.svg#edit"/></svg>Rename</button><button data-action="pin"><svg class="ico" aria-hidden="true"><use href="/icons.svg#pin"/></svg><span id="threadPinText">Pin</span></button>
-            <button data-action="handoff"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button><button data-action="delete" class="danger">Delete conversation…</button>
+            <button data-action="handoff"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button>
+            <button data-action="export-md"><svg class="ico" aria-hidden="true"><use href="/icons.svg#file"/></svg>Export Markdown</button>
+            <button data-action="export-json"><svg class="ico" aria-hidden="true"><use href="/icons.svg#code"/></svg>Export JSON</button>
+            <button data-action="delete" class="danger">Delete conversation…</button>
           </div>
         </div>
         <button id="openInspectorBtn" class="icon-btn mobile" aria-label="Open inspector" aria-controls="inspector" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg></button>
@@ -72,6 +76,7 @@
             <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto">Auto</option><option value="accept-edits">Accept Edits</option><option value="plan">Plan</option></select></label>
             <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select></label>
             <button type="button" class="icon-btn" id="sandboxBtn" aria-label="Antigravity sandbox" aria-pressed="true" title="Antigravity CLI sandbox"><svg class="ico" aria-hidden="true"><use href="/icons.svg#lock"/></svg></button>
+            <button type="button" class="isolation-btn" id="worktreeBtn" aria-label="Isolated Worktree" aria-pressed="false" title="Isolated Worktree"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><span>Isolated Worktree</span></button>
             <button type="button" class="icon-btn" id="hashBtn" aria-label="Delegate to harness" title="Delegate to harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#hash"/></svg></button>
             <button type="button" class="send-btn stop" id="stopBtn" aria-label="Stop run" title="Stop run" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#stop"/></svg></button>
             <button type="submit" class="send-btn" id="sendBtn" aria-label="Send message" title="Send message"><svg class="ico" aria-hidden="true"><use href="/icons.svg#up"/></svg></button>
@@ -91,6 +96,7 @@
       <section class="pane" role="tabpanel" id="pane-artifacts" aria-labelledby="tab-artifacts" hidden></section>
       <section class="pane" role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden>
         <div class="section-head"><h3 id="gitBranch">Changes</h3><button id="refreshGitBtn" class="icon-btn" aria-label="Refresh changes"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <label class="worktree-picker" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><select id="gitWorktree" aria-label="Inspect worktree"></select></label>
         <div id="gitFiles"></div><div id="diffViewer"></div>
       </section>
       <section class="pane" role="tabpanel" id="pane-ecosystem" aria-labelledby="tab-ecosystem" hidden></section>
@@ -111,6 +117,12 @@
   </dialog>
   <dialog class="form-dialog" id="editDialog" aria-labelledby="editTitle">
     <form id="editForm"><h2 id="editTitle"></h2><label id="selectLabel" hidden>Harness<select id="editSelect"></select></label><label id="editLabel"><span></span><input id="editInput" autocomplete="off"></label><p id="editNote" hidden></p><div class="dialog-actions"><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit" id="editSubmit">Save</button></div></form>
+  </dialog>
+  <dialog id="arenaDialog" aria-labelledby="arenaTitle">
+    <div class="arena-head"><div class="arena-mark"><svg class="ico" aria-hidden="true"><use href="/icons.svg#studio"/></svg></div>
+      <div><h2 id="arenaTitle">Arena compare</h2><p id="arenaPrompt"></p></div>
+      <small id="arenaProgress"></small><button class="icon-btn" data-dismiss autofocus aria-label="Close arena"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <div id="arenaGrid"></div><p id="arenaError" role="status"></p>
   </dialog>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="/app.js"></script>

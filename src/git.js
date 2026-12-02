@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,16 +7,178 @@ import path from 'node:path';
 const DIFF_LIMIT = 512 * 1024;
 const PREVIEW_LIMIT = 64 * 1024;
 
-function git(cwd, args) {
+function git(cwd, args, timeout = 5000) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
   return new Promise((resolve, reject) => {
     execFile('git', ['-c', 'core.quotepath=false', '--literal-pathspecs', ...args], {
-      cwd, timeout: 5000, maxBuffer: DIFF_LIMIT, encoding: 'buffer',
+      cwd, env, timeout, maxBuffer: DIFF_LIMIT, encoding: 'buffer',
     }, (error, stdout) => {
       const truncated = error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
       if (error && !truncated) return reject(error);
       resolve({ text: stdout.toString('utf8'), truncated });
     });
   });
+}
+
+async function gitText(cwd, args, timeout) {
+  const result = await git(cwd, args, timeout);
+  if (result.truncated) throw new Error('Git output exceeded the host limit.');
+  return result.text;
+}
+
+async function repository(workspace) {
+  if (typeof workspace !== 'string' || !workspace.trim()) throw new Error('A Git workspace directory is required.');
+  const cwd = await fs.realpath(workspace);
+  if (!(await fs.stat(cwd)).isDirectory()) throw new Error('Expected a workspace directory.');
+  let paths;
+  try {
+    paths = await gitText(cwd, ['rev-parse', '--is-inside-work-tree', '--path-format=absolute', '--git-common-dir']);
+  } catch { throw new Error('Workspace is not a Git working tree.'); }
+  if (!paths.startsWith('true\n')) throw new Error('Workspace is not a Git working tree.');
+  const common = await fs.realpath(paths.slice(5).replace(/\n$/, ''));
+  const hash = createHash('sha256').update(common).digest('hex').slice(0, 24);
+  return { cwd, common, hash };
+}
+
+async function registeredTrees(cwd) {
+  const raw = await gitText(cwd, ['worktree', 'list', '--porcelain', '-z']);
+  return raw.split('\0\0').filter(Boolean).flatMap(record => {
+    const fields = record.split('\0');
+    if (fields.includes('bare') || fields.some(v => v === 'prunable' || v.startsWith('prunable '))) return [];
+    const branch = fields.find(v => v.startsWith('branch '));
+    return [{ path: fields[0].slice('worktree '.length), branch: branch?.slice('branch refs/heads/'.length) || '(detached)' }];
+  });
+}
+
+// The worktree picker can inspect only another checkout registered to this repository.
+export async function resolveGitMember(workspace, candidate) {
+  const { cwd, common } = await repository(workspace);
+  if (!(await registeredTrees(cwd)).some(tree => tree.path === candidate) || await fs.realpath(candidate) !== candidate ||
+      (cwd !== candidate && (await repository(candidate)).common !== common)) {
+    throw new Error('Unknown worktree in this repository.');
+  }
+  return candidate;
+}
+
+async function changedFileCount(cwd) {
+  const args = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
+  const records = (await gitText(cwd, args)).split('\0');
+  let count = 0;
+  for (let i = 0; i < records.length - 1; i++) {
+    if (/[RC]/.test(records[i].slice(0, 2))) i++; // A rename has a second pathname.
+    count++;
+  }
+  return count;
+}
+
+async function managedDirectory(dir, create) {
+  if (create) {
+    await fs.mkdir(dir, { mode: 0o700 }).catch(err => { if (err.code !== 'EEXIST') throw err; });
+  }
+  if (!(await fs.lstat(dir)).isDirectory() || await fs.realpath(dir) !== dir) {
+    throw new Error('Invalid managed worktree directory.');
+  }
+}
+
+const validSlug = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const receipt = target => path.join(path.dirname(target), '.' + path.basename(target) + '.json');
+const stamp = admin => path.join(admin, 'antigravity-host-owner');
+
+async function readOwner(target, common) {
+  try {
+    if (!(await fs.lstat(receipt(target))).isFile()) return null;
+    const owner = JSON.parse(await fs.readFile(receipt(target), 'utf8'));
+    if (owner.path !== target || owner.common !== common || !owner.id ||
+        path.dirname(owner.admin) !== path.join(common, 'worktrees')) return null;
+    // Git can recycle the admin directory name when a checkout is manually
+    // removed and recreated at the same path. Only the original has this stamp.
+    if (!(await fs.lstat(stamp(owner.admin))).isFile() || await fs.readFile(stamp(owner.admin), 'utf8') !== owner.id) return null;
+    return owner;
+  } catch { return null; }
+}
+
+export class GitWorktrees {
+  constructor(dataDir) {
+    this.dataDir = dataDir;
+    this.creating = new Set();
+  }
+
+  async root() { return path.join(await fs.realpath(this.dataDir), 'worktrees'); }
+
+  async create(workspace, slug = 'session-' + randomUUID()) {
+    if (typeof slug !== 'string' || !validSlug.test(slug)) throw new Error('Invalid worktree slug (use lowercase letters, digits and hyphens).');
+    const { cwd, hash, common } = await repository(workspace);
+    await gitText(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).catch(() => { throw new Error('Commit the workspace before creating a worktree.'); });
+    const root = await this.root(), dir = path.join(root, hash), target = path.join(dir, slug);
+    await managedDirectory(root, true);
+    await managedDirectory(dir, true);
+    if (await fs.lstat(target).catch(err => { if (err.code !== 'ENOENT') throw err; })) throw new Error('Worktree path already exists.');
+    // Reserve the name exclusively. The receipt lives outside the checkout and survives host restarts.
+    const owner = await fs.open(receipt(target), 'wx', 0o600);
+    this.creating.add(target);
+    const branch = 'agy-host/' + slug;
+    let added = false;
+    try {
+      await gitText(cwd, ['worktree', 'add', '-b', branch, '--', target, 'HEAD'], 120_000);
+      added = true;
+      const admin = (await gitText(target, ['rev-parse', '--absolute-git-dir'])).trimEnd();
+      if (path.dirname(admin) !== path.join(common, 'worktrees')) throw new Error('Unexpected worktree registration.');
+      const id = randomUUID();
+      await fs.writeFile(stamp(admin), id, { flag: 'wx', mode: 0o600 });
+      await owner.writeFile(JSON.stringify({ common, admin, id, path: target }));
+      return { id, path: target, branch, sourceWorkspace: cwd, managed: true, changedFileCount: await changedFileCount(target).catch(() => null) };
+    } catch (err) {
+      if (added) await gitText(cwd, ['worktree', 'remove', '--', target], 120_000);
+      await fs.unlink(receipt(target));
+      throw err;
+    } finally {
+      await owner.close();
+      this.creating.delete(target);
+    }
+  }
+
+  async list(workspace) {
+    const { cwd, hash, common } = await repository(workspace);
+    const dir = path.join(await this.root(), hash);
+    const trees = await registeredTrees(cwd);
+    const current = (await gitText(cwd, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+    return Promise.all(trees.map(async tree => {
+      const managed = path.dirname(tree.path) === dir && validSlug.test(path.basename(tree.path)) &&
+        Boolean(await readOwner(tree.path, common));
+      return { ...tree, current: tree.path === current, managed, changedFileCount: await changedFileCount(tree.path).catch(() => null) };
+    }));
+  }
+
+  async ownedCheckout(target, expectedId) {
+    const root = await this.root();
+    if (typeof target !== 'string' || !path.isAbsolute(target) || path.normalize(target) !== target ||
+        path.dirname(path.dirname(target)) !== root || !validSlug.test(path.basename(target))) {
+      throw new Error('Only host-created worktrees inside the managed worktrees directory can be removed.');
+    }
+    if (this.creating.has(target)) throw new Error('This worktree is being created.');
+    await managedDirectory(root, false);
+    await managedDirectory(path.dirname(target), false);
+    await managedDirectory(target, false);
+    const { common, hash } = await repository(target);
+    const owner = await readOwner(target, common);
+    const admin = (await gitText(target, ['rev-parse', '--absolute-git-dir'])).trimEnd();
+    if (!owner || owner.admin !== admin || (expectedId && owner.id !== expectedId) || path.dirname(target) !== path.join(root, hash)) {
+      throw new Error('Worktree ownership does not match the registered checkout.');
+    }
+    if (!(await registeredTrees(target)).some(tree => tree.path === target)) throw new Error('Worktree is not registered with this repository.');
+    return common;
+  }
+
+  async cleanup(target) {
+    const common = await this.ownedCheckout(target);
+    if (await gitText(target, ['status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=normal'])) {
+      throw new Error('Worktree contains changes. Commit or move your files before cleanup.');
+    }
+    // Let Git enforce its lock and dirty-tree checks too. Keep the branch and its commits.
+    await gitText(common, ['worktree', 'remove', '--', target], 120_000);
+    await fs.unlink(receipt(target));
+  }
 }
 
 export async function inspectGitWorkspace(workspace) {

@@ -93,19 +93,26 @@ export class HostStore {
     workspace = this.state.activeWorkspace || process.cwd(),
     parentId = null,
     delegationMessageId = null,
+    worktree = null,
+    projectWorkspace = workspace,
+    forkedFromMessageId = null,
+    simulated = false,
     handoffFrom = null,
     model = '',
     effort = 'high',
     mode = 'auto',
     sandbox = true,
     doneTaskId = '',
-  } = {}) {
+  } = {}, messages = []) {
     const now = Date.now();
     const session = {
       id: crypto.randomUUID(),
       title: String(title).slice(0, 80),
       harness,
       workspace: path.resolve(workspace || process.cwd()),
+      ...(worktree && { worktree, projectWorkspace: path.resolve(projectWorkspace) }),
+      ...(forkedFromMessageId && { forkedFromMessageId }),
+      ...(simulated && { simulated: true }),
       parentId: parentId || null,
       delegationMessageId,
       handoffFrom: handoffFrom || null,
@@ -121,10 +128,10 @@ export class HostStore {
       status: 'idle', // idle | running | error
       createdAt: now,
       updatedAt: now,
-      messages: [],
+      messages,
     };
     this.state.sessions.unshift(session);
-    this.ensureWorkspace(session.workspace);
+    this.ensureWorkspace(session.projectWorkspace || session.workspace);
     return session;
   }
 
@@ -140,6 +147,10 @@ export class HostStore {
       tools: Array.isArray(msg.tools) ? msg.tools : [],
       status: msg.status || 'done',
       durationMs: msg.durationMs ?? null,
+      ...(msg.thoughtDurationMs != null && { thoughtDurationMs: msg.thoughtDurationMs }),
+      ...(msg.adoptedFrom && { adoptedFrom: msg.adoptedFrom }),
+      ...(msg.arena && { arena: true }),
+      ...(msg.isolatedWorktree && { isolatedWorktree: true }),
       ...(msg.delegationResults ? { delegationResults: msg.delegationResults } : {}),
       ts: Date.now(),
     };
@@ -176,6 +187,9 @@ export class HostStore {
       snippet: (message.content || '').replace(/\s+/g, ' ').trim().slice(0, 200),
     };
     const index = notice.delegationResults.findIndex(r => r.childId === child.id);
+    const previous = notice.delegationResults[index];
+    // Continuing a finished arena lane must not replace the answer to the original task.
+    if (previous?.response || (notice.arena && previous?.status === 'done' && previous.messageId !== message.id)) return null;
     if (index === -1) notice.delegationResults.push(card);
     else notice.delegationResults[index] = card;
     parent.updatedAt = Date.now();

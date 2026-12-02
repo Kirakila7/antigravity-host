@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { startHarnessRun } from './adapters.js';
-import { HARNESS_META } from './delegation.js';
+import { continuationPrompt, HARNESS_META } from './delegation.js';
 import { callDoneMcpTool } from './done-bridge.js';
 
 export function createRunManager(store, broadcast, demo) {
   const active = new Map();
 
-  function execute(session, prompt, { notifyParent = true } = {}) {
+  function execute(session, prompt, { notifyParent = true, harnessPrompt } = {}) {
     active.get(session.id)?.abort();
+    harnessPrompt ??= session.harness === 'agy' && session.externalConversationId ? prompt : continuationPrompt(session, prompt);
     const userMsg = store.appendMessage(session.id, { role: 'user', content: prompt });
     const assistantMsg = store.appendMessage(session.id, { role: 'assistant', status: 'running' });
     const ids = { sessionId: session.id, messageId: assistantMsg.id };
@@ -79,7 +80,7 @@ export function createRunManager(store, broadcast, demo) {
 
     try {
       const run = startHarnessRun({
-        harness: session.harness, prompt, session, forceDemo: demo,
+        harness: session.harness, prompt: harnessPrompt, session, forceDemo: demo || session.simulated,
         onMeta(meta) {
           if (!finished && meta.conversationId) store.updateSession(session.id, { externalConversationId: meta.conversationId });
         },

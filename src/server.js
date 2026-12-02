@@ -5,14 +5,16 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HostStore } from './store.js';
 import { createRunManager } from './runs.js';
-import { readGitDiff } from './git.js';
-import { parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
+import { GitWorktrees, readGitDiff, resolveGitMember } from './git.js';
+import { arenaTargets, continuationPrompt, parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
+import { exportTranscript, forkMessages, resultMessage } from './transcript.js';
 import { discoverHarnesses, discoverAgyEcosystem, inspectGitWorkspace, getLanAddresses } from './discovery.js';
 import { callDoneMcpTool } from './done-bridge.js';
 import { generateQrSvg } from './qr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const VERSION = '0.3.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -77,6 +79,83 @@ export async function createHostServer({
   }
 
   const { active: activeRuns, execute: executeOnSession } = createRunManager(store, broadcast, demo);
+  const trees = new GitWorktrees(store.dataDir);
+  const preparing = new Set(), reservedTrees = new Set(), removing = new Set();
+  const conflict = message => Object.assign(new Error(message), { status: 409 });
+
+  function checkIsolation(value) {
+    if (value !== undefined && typeof value !== 'boolean') throw new Error('isolatedWorktree must be a boolean.');
+    return value === true;
+  }
+  function usesCheckout(session, target) {
+    let cwd;
+    try { cwd = fs.realpathSync(session.workspace); } catch { cwd = path.resolve(session.workspace); }
+    const relative = path.relative(target, cwd);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  }
+  async function checkCheckout(session) {
+    if ([...removing].some(target => usesCheckout(session, target)) || session.worktree?.released ||
+        (session.worktree && !fs.existsSync(path.join(session.workspace, '.git')))) {
+      throw conflict('This worktree is unavailable. Start a new session in the source project.');
+    }
+    if (session.worktree) await trees.ownedCheckout(session.workspace, session.worktree.id);
+  }
+  async function location(source, isolated, harness) {
+    if (!isolated) return { workspace: source.workspace };
+    const worktree = await trees.create(source.workspace, harness + '-' + crypto.randomUUID().slice(0, 12));
+    return { workspace: worktree.path, projectWorkspace: source.projectWorkspace || source.workspace, worktree };
+  }
+  async function topHarnesses(simulated) {
+    return arenaTargets(simulated ? {} : await discoverHarnesses(), simulated);
+  }
+
+  async function delegate(session, task, targets, { raw, notice, arena, isolated, simulated }) {
+    const locations = [];
+    try {
+      for (const target of targets) {
+        const loc = await location(session, isolated, target);
+        locations.push(loc);
+        if (loc.worktree) reservedTrees.add(loc.workspace);
+      }
+    } catch (err) {
+      // A failed checkout must not leave a half-started delegation.
+      for (const loc of locations) if (loc.worktree) await trees.cleanup(loc.workspace);
+      throw err;
+    } finally { for (const loc of locations) reservedTrees.delete(loc.workspace); }
+    const history = notice ? session.messages.slice(0, session.messages.indexOf(notice) - 1) : session.messages;
+    const harnessPrompt = continuationPrompt({ ...session, messages: history }, task);
+    if (!notice) {
+      store.appendMessage(session.id, { role: 'user', content: raw });
+      notice = store.appendMessage(session.id, { content: 'Parallel delegation', delegationResults: [], arena, isolatedWorktree: isolated });
+    } else {
+      notice.arena = true;
+      if (isolated) notice.isolatedWorktree = true;
+      store.save();
+    }
+    const children = targets.map((target, i) => {
+      const child = store.createSession({
+        ...locations[i], title: `#${target} ${task.slice(0, 34)}`, harness: target, parentId: session.id,
+        delegationMessageId: notice.id, effort: session.effort, mode: session.mode, sandbox: session.sandbox, simulated,
+      });
+      broadcast('session_created', { session: child });
+      executeOnSession(child, task, { notifyParent: false, harnessPrompt });
+      return child;
+    });
+    broadcast('session_updated', { session });
+    return { delegated: true, arena, noticeId: notice.id, session, children };
+  }
+
+  async function sessionAction(req, res, id, action, status = 200) {
+    try {
+      const body = await readBody(req);
+      const session = store.getSession(id);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      if (preparing.has(id)) throw conflict('A session action is in progress.');
+      preparing.add(id);
+      try { return sendJson(res, status, await action(session, body)); }
+      finally { preparing.delete(id); }
+    } catch (err) { return sendJson(res, err.status || 400, { error: err.message }); }
+  }
 
   function sendJson(res, status, obj) {
     const raw = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -109,7 +188,7 @@ export async function createHostServer({
 
     // Health check (always accessible on local/LAN for status indicators)
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, service: 'antigravity-host', version: '0.2.0', demo });
+      return sendJson(res, 200, { ok: true, service: 'antigravity-host', version: VERSION, demo });
     }
 
     // Protect all API routes for non-loopback clients
@@ -148,7 +227,7 @@ export async function createHostServer({
         : `http://127.0.0.1:${boundPort}/`;
       const qrSvg = generateQrSvg(lanUrl);
       return sendJson(res, 200, {
-        version: '0.2.0',
+        version: VERSION,
         demo,
         hostMode: host === '0.0.0.0' ? 'lan' : 'local',
         port: boundPort,
@@ -166,21 +245,47 @@ export async function createHostServer({
       });
     }
 
-    // Git inspect
-    if (req.method === 'GET' && pathname === '/api/git') {
-      const ws = urlObj.searchParams.get('workspace') || store.state.activeWorkspace;
-      return sendJson(res, 200, await inspectGitWorkspace(ws));
-    }
-
-    if (req.method === 'GET' && pathname === '/api/git/diff') {
+    if (req.method === 'GET' && ['/api/git', '/api/git/diff'].includes(pathname)) {
       try {
         const ws = urlObj.searchParams.get('workspace') ?? store.state.activeWorkspace;
+        const member = urlObj.searchParams.get('worktree');
         const known = store.state.workspaces.includes(ws) || store.state.sessions.some(s => s.workspace === ws);
-        if (!known || ws.split(/[/\\]/).includes('..')) throw new Error('Unknown workspace.');
-        return sendJson(res, 200, await readGitDiff(ws, urlObj.searchParams.get('file')));
+        if ((member || pathname.endsWith('/diff')) && (!known || ws.split(/[/\\]/).includes('..'))) throw new Error('Unknown workspace.');
+        const cwd = member ? await resolveGitMember(ws, member) : ws;
+        return sendJson(res, 200, pathname === '/api/git' ? await inspectGitWorkspace(cwd) : await readGitDiff(cwd, urlObj.searchParams.get('file')));
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
       }
+    }
+
+    if (pathname === '/api/worktrees' && ['POST', 'GET'].includes(req.method)) {
+      try {
+        if (req.method === 'GET') return sendJson(res, 200, { worktrees: await trees.list(urlObj.searchParams.get('workspace') || store.state.activeWorkspace) });
+        const { workspace, slug } = await readBody(req);
+        return sendJson(res, 201, { worktree: await trees.create(workspace, slug) });
+      } catch (err) { return sendJson(res, 400, { error: err.message }); }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/worktrees/cleanup') {
+      try {
+        const { path: target } = await readBody(req);
+        if (typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('An absolute worktree path is required.');
+        const bound = store.state.sessions.filter(s => usesCheckout(s, target));
+        if (removing.has(target) || reservedTrees.has(target) || bound.some(s => activeRuns.has(s.id) || preparing.has(s.id))) throw conflict('This worktree is in use.');
+        removing.add(target);
+        try {
+          await trees.cleanup(target);
+          for (const s of bound) {
+            if (s.worktree) s.worktree.released = true;
+            broadcast('session_updated', { session: s });
+          }
+          store.state.workspaces = store.state.workspaces.filter(ws => ws !== target);
+          if (store.state.activeWorkspace === target) store.state.activeWorkspace = store.state.workspaces[0] || workspace;
+          store.save();
+          broadcast('workspaces_updated', { workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace });
+          return sendJson(res, 200, { ok: true });
+        } finally { removing.delete(target); }
+      } catch (err) { return sendJson(res, err.status || 400, { error: err.message }); }
     }
 
     if (req.method === 'GET' && pathname === '/api/search') {
@@ -207,7 +312,11 @@ export async function createHostServer({
       try {
         const body = await readBody(req);
         if (body.harness && !Object.hasOwn(HARNESS_META, body.harness)) throw new Error('Unknown harness.');
-        const s = store.createSession(body);
+        const harness = body.harness || 'agy';
+        const source = { workspace: body.workspace || store.state.activeWorkspace };
+        await checkCheckout(source);
+        const loc = await location(source, checkIsolation(body.isolatedWorktree), harness);
+        const s = store.createSession({ ...body, worktree: null, simulated: false, forkedFromMessageId: null, ...loc });
         broadcast('session_created', { session: s });
         return sendJson(res, 201, { session: s });
       } catch (e) {
@@ -238,89 +347,125 @@ export async function createHostServer({
       }
     }
 
-    // Send prompt (with `#claude` / `#codex` / `#grok` parallel child delegation!)
     const promptMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/prompt$/);
     if (req.method === 'POST' && promptMatch) {
-      try {
-        const session = store.getSession(promptMatch[1]);
-        if (!session) return sendJson(res, 404, { error: 'Session not found' });
-        const body = await readBody(req);
+      return sessionAction(req, res, promptMatch[1], async (session, body) => {
         const text = String(body.prompt || '').trim();
-        if (!text) return sendJson(res, 400, { error: 'Prompt is empty' });
+        if (!text) throw new Error('Prompt is empty');
+        const isolated = checkIsolation(body.isolatedWorktree) || Boolean(session.worktree);
+        const parsed = parseDelegation(text);
+        if (!parsed.cleanPrompt) throw new Error('Add a task after #arena.');
+        await checkCheckout(session);
 
-        // Update session tuning if provided
         const patch = {};
         if (body.harness && !session.messages.length && Object.hasOwn(HARNESS_META, body.harness)) patch.harness = body.harness;
-        if (typeof body.model === 'string') patch.model = body.model;
-        if (typeof body.effort === 'string') patch.effort = body.effort;
-        if (typeof body.mode === 'string') patch.mode = body.mode;
+        for (const key of ['model', 'effort', 'mode']) if (typeof body[key] === 'string') patch[key] = body[key];
         if (typeof body.sandbox === 'boolean') patch.sandbox = body.sandbox;
-        if (Object.keys(patch).length) store.updateSession(session.id, patch);
-
-        const parsed = parseDelegation(text);
+        const harness = patch.harness || session.harness;
         if (parsed.isDelegation) {
-          // Record delegation notice on parent session and spawn parallel child session(s)
-          store.appendMessage(session.id, {
-            role: 'user',
-            harness: session.harness,
-            content: text,
-          });
-          const notice = store.appendMessage(session.id, {
-            role: 'assistant', content: 'Parallel delegation', delegationResults: [],
-          });
-          const spawned = [];
-          for (const target of parsed.targets) {
-            const child = store.createSession({
-              title: `#${target} ${parsed.cleanPrompt.slice(0, 34)}`,
-              harness: target,
-              workspace: session.workspace,
-              parentId: session.id,
-              delegationMessageId: notice.id,
-              effort: session.effort,
-              mode: session.mode,
-              sandbox: session.sandbox,
-            });
-            broadcast('session_created', { session: child });
-            executeOnSession(child, parsed.cleanPrompt, { notifyParent: false });
-            spawned.push(child);
-          }
-          broadcast('session_updated', { session: store.getSession(session.id) });
-          return sendJson(res, 200, { delegated: true, children: spawned });
+          const simulated = demo || session.simulated || harness === 'demo';
+          const top = parsed.arena ? await topHarnesses(simulated) : [];
+          const targets = [...new Set([...parsed.targets, ...top])];
+          if (!targets.length) throw new Error('No harness CLIs are installed. Run the host with --demo to try the arena.');
+          if (Object.keys(patch).length) store.updateSession(session.id, patch);
+          return delegate(session, parsed.cleanPrompt, targets, { raw: text, arena: Boolean(parsed.arena), isolated, simulated });
         }
 
-        const out = executeOnSession(session, text);
-        return sendJson(res, 200, { delegated: false, session: store.getSession(session.id), ...out });
-      } catch (e) {
-        return sendJson(res, 400, { error: e.message });
-      }
+        if (isolated && !session.worktree) {
+          if (activeRuns.has(session.id)) throw conflict('Stop the current run before moving it to a worktree.');
+          Object.assign(patch, await location(session, true, harness), { externalConversationId: '' });
+        }
+        if (Object.keys(patch).length) store.updateSession(session.id, patch);
+        return { delegated: false, session, ...executeOnSession(session, text) };
+      });
     }
 
-    // Cross-Harness Handoff
+    const arenaMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/arena\/([^/]+)\/(compare|adopt)$/);
+    if (req.method === 'POST' && arenaMatch) {
+      const [, id, noticeId, action] = arenaMatch;
+      return sessionAction(req, res, id, async (parent, body) => {
+        const index = parent.messages.findIndex(m => m.id === noticeId && m.delegationResults);
+        if (index < 1) throw new Error('Delegation turn not found in this session.');
+        const notice = parent.messages[index];
+        if (action === 'compare') {
+          if (notice.arena || notice.winner) return { arena: true, noticeId, session: parent, children: [] };
+          const task = parseDelegation(parent.messages[index - 1].content).cleanPrompt;
+          const simulated = demo || parent.simulated || parent.harness === 'demo';
+          const targets = (await topHarnesses(simulated)).filter(id => !notice.delegationResults.some(r => r.harness === id));
+          if (targets.length) await checkCheckout(parent);
+          const isolated = checkIsolation(body.isolatedWorktree) || Boolean(parent.worktree || notice.isolatedWorktree);
+          return delegate(parent, task, targets, { notice, arena: true, simulated, isolated });
+        }
+
+        const card = notice.delegationResults.find(r => r.childId === body.childId && r.messageId === body.messageId);
+        if (!card) throw new Error('Result does not belong to this delegation turn.');
+        if (notice.winner) {
+          if (notice.winner.childId === card.childId && notice.winner.messageId === card.messageId) return { session: parent };
+          throw conflict('A winner has already been adopted for this turn.');
+        }
+        const answer = resultMessage(store, card);
+        if (card.status !== 'done' || answer?.status !== 'done' || !answer.content.trim()) throw conflict('Only a completed answer can be adopted.');
+        if (activeRuns.has(id)) throw conflict('Wait for the parent run to finish before adopting.');
+        const adoptedFrom = { noticeId, childId: card.childId, messageId: card.messageId };
+        notice.winner = { childId: card.childId, messageId: card.messageId };
+        card.response = structuredClone(answer);
+        parent.externalConversationId = '';
+        store.appendMessage(id, { ...structuredClone(answer), harness: card.harness, adoptedFrom });
+        broadcast('session_updated', { session: parent });
+        return { session: parent };
+      });
+    }
+
+    const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/);
+    if (req.method === 'POST' && forkMatch) {
+      return sessionAction(req, res, forkMatch[1], async (source, body) => {
+        const harness = body.harness ?? body.targetHarness ?? source.harness;
+        if (!Object.hasOwn(HARNESS_META, harness)) throw new Error('Unknown harness.');
+        const messages = forkMessages(store, source, body.upToMessageId);
+        await checkCheckout(source);
+        const loc = await location(source, checkIsolation(body.isolatedWorktree) || Boolean(source.worktree), harness);
+        const child = store.createSession({
+          ...loc, title: 'Fork · ' + source.title, harness, parentId: source.id, forkedFromMessageId: messages.at(-1)?.id,
+          model: harness === source.harness ? source.model : '', effort: source.effort, mode: source.mode,
+          sandbox: source.sandbox, simulated: source.simulated,
+        }, messages);
+        broadcast('session_created', { session: child });
+        return { session: child };
+      }, 201);
+    }
+
+    const exportMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/export$/);
+    if (req.method === 'GET' && exportMatch) {
+      const session = store.getSession(exportMatch[1]);
+      if (!session) return sendJson(res, 404, { error: 'Session not found' });
+      const format = urlObj.searchParams.get('format') ?? 'md';
+      if (!['md', 'json'].includes(format)) return sendJson(res, 400, { error: 'Choose md or json.' });
+      const name = session.title.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'conversation';
+      res.writeHead(200, {
+        'Content-Type': (format === 'md' ? 'text/markdown' : 'application/json') + '; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${name}.${format}"`,
+        'Cache-Control': 'no-store',
+      });
+      return res.end(exportTranscript(store, session, format));
+    }
+
     const handoffMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/handoff$/);
     if (req.method === 'POST' && handoffMatch) {
-      try {
-        const source = store.getSession(handoffMatch[1]);
-        if (!source) return sendJson(res, 404, { error: 'Source session not found' });
-        const body = await readBody(req);
+      return sessionAction(req, res, handoffMatch[1], async (source, body) => {
         const targetHarness = String(body.targetHarness || 'claude');
-        if (!Object.hasOwn(HARNESS_META, targetHarness)) return sendJson(res, 400, { error: 'Unknown target harness' });
-        const handoffPrompt = buildHandoffPrompt(source, targetHarness, String(body.note || ''));
+        if (!Object.hasOwn(HARNESS_META, targetHarness)) throw new Error('Unknown target harness');
+        await checkCheckout(source);
+        const loc = await location(source, checkIsolation(body.isolatedWorktree) || Boolean(source.worktree), targetHarness);
+        const handoffPrompt = buildHandoffPrompt({ ...source, workspace: loc.workspace }, targetHarness, String(body.note || ''));
         const child = store.createSession({
-          title: `Handoff → ${HARNESS_META[targetHarness].short}: ${source.title.slice(0, 26)}`,
-          harness: targetHarness,
-          workspace: source.workspace,
-          parentId: source.parentId || source.id,
-          handoffFrom: source.id,
-          effort: source.effort,
-          mode: source.mode,
-          sandbox: source.sandbox,
+          ...loc, title: `Handoff → ${HARNESS_META[targetHarness].short}: ${source.title.slice(0, 26)}`,
+          harness: targetHarness, parentId: source.parentId || source.id, handoffFrom: source.id,
+          effort: source.effort, mode: source.mode, sandbox: source.sandbox, simulated: source.simulated,
         });
         broadcast('session_created', { session: child });
         executeOnSession(child, handoffPrompt);
-        return sendJson(res, 201, { session: child });
-      } catch (e) {
-        return sendJson(res, 400, { error: e.message });
-      }
+        return { session: child };
+      }, 201);
     }
 
     // Stop active session run
@@ -336,6 +481,7 @@ export async function createHostServer({
     if (req.method === 'DELETE' && sessionMatch) {
       const sid = sessionMatch[1];
       const ids = store.descendantIds(sid);
+      if (ids.some(id => preparing.has(id))) return sendJson(res, 409, { error: 'A session action is in progress.' });
       for (const id of ids) activeRuns.get(id)?.abort();
       const ok = store.deleteSession(sid);
       if (ok) broadcast('session_deleted', { id: sid, ids });
@@ -349,7 +495,7 @@ export async function createHostServer({
     }
 
     if (req.method === 'POST' && pathname === '/api/done/run') {
-      let claimedId;
+      let claimedId, reserved;
       try {
         const body = await readBody(req);
         const taskId = String(body.taskId || '');
@@ -362,17 +508,25 @@ export async function createHostServer({
         claimingTasks.add(taskId);
         claimedId = taskId;
 
+        const source = store.state.sessions.find(s => s.worktree && s.workspace === body.workspace) ||
+          { workspace: store.state.workspaces.includes(body.workspace) ? body.workspace : store.state.activeWorkspace };
+        await checkCheckout(source);
+        const loc = await location(source, Boolean(source.worktree), harness);
+        if (loc.worktree) { reserved = loc.workspace; reservedTrees.add(reserved); }
         const claim = await callDoneMcpTool(
           'done_claim_task',
           { task_id: taskId, agent_name: `AntigravityHost (${HARNESS_META[harness].short})`, progress: 'AntigravityHost 正在处理…' },
           store.state.doneBridge,
         );
-        if (!claim.ok) return sendJson(res, 502, { error: claim.error });
+        if (!claim.ok) {
+          if (loc.worktree) await trees.cleanup(loc.workspace);
+          return sendJson(res, 502, { error: claim.error });
+        }
 
         const s = store.createSession({
           title: `D-one: ${taskText.slice(0, 34)}`,
           harness,
-          workspace: store.state.workspaces.includes(body.workspace) ? body.workspace : store.state.activeWorkspace,
+          ...loc,
           doneTaskId: taskId,
         });
         broadcast('session_created', { session: s });
@@ -382,6 +536,7 @@ export async function createHostServer({
         return sendJson(res, 400, { error: e.message });
       } finally {
         if (claimedId) claimingTasks.delete(claimedId);
+        if (reserved) reservedTrees.delete(reserved);
       }
     }
 

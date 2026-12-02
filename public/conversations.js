@@ -1,5 +1,6 @@
 import { $, esc, icon, seconds, baseName, badge } from './ui.js';
 import { renderMarkdown } from './markdown.js';
+import { activity, estimateNote, statsText } from './telemetry.js';
 
 let previousTree;
 export function renderSessions({ sessions, activeId, workspaces, workspace, harnesses }, view, folded) {
@@ -43,8 +44,8 @@ export function renderSessions({ sessions, activeId, workspaces, workspace, harn
     const pinned = ordered.filter(s => s.pinned);
     if (pinned.length) html += group('pinned', 'Pinned', pinned, 'pin');
     const ids = new Set(ordered.map(s => s.id));
-    for (const ws of new Set([workspace, ...workspaces, ...ordered.map(s => s.workspace)].filter(Boolean))) {
-      const roots = ordered.filter(s => s.workspace === ws && !ids.has(s.parentId));
+    for (const ws of new Set([workspace, ...workspaces, ...ordered.map(s => s.projectWorkspace || s.workspace)].filter(Boolean))) {
+      const roots = ordered.filter(s => (s.projectWorkspace || s.workspace) === ws && !ids.has(s.parentId));
       html += group('ws:' + ws, baseName(ws), roots, 'folder', true, 'No sessions yet');
     }
   }
@@ -54,7 +55,7 @@ export function renderSessions({ sessions, activeId, workspaces, workspace, harn
   }
 }
 
-function toolRows(tools) {
+export function toolRows(tools) {
   return tools.map(t => {
     const verb = /read|view|open|cat_file/i.test(t.name) ? 'Read' : /edit|write|replace|patch/i.test(t.name) ? 'Edit'
       : /run|exec|test|terminal|command/i.test(t.name) ? 'Run' : 'Inspect';
@@ -80,7 +81,7 @@ function welcome(session, workspace, demo) {
     <p>Work in <strong>${esc(baseName(session?.workspace || workspace))}</strong> with your agent team.</p>
     <div class="quick-prompts">
       <button data-sample="Review the workspace and outline an implementation plan.">${icon('book')} ${demo ? 'Run demo walkthrough' : 'Review workspace'} ${icon('arrow')}</button>
-      <button data-sample="#claude #codex Review the workspace changes in parallel.">${icon('branch')}Delegate in parallel ${icon('arrow')}</button>
+      <button data-sample="#arena Review the workspace changes in parallel.">${icon('studio')}Compare in arena ${icon('arrow')}</button>
     </div></div>`;
 }
 
@@ -112,6 +113,11 @@ export function createTimeline(state) {
     }
   }
   host.addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(markTurn); }, { passive: true });
+  function metrics(m, stats = activity(m, state.sessions)) {
+    const label = nodes.get(m.id)?.el.querySelector('.turn-stats');
+    const text = statsText(stats, m.role !== 'user');
+    if (label && label.textContent !== text) label.textContent = text;
+  }
   function sync(session, dirtyIds = null) {
     const nextKey = session?.id || 'empty:' + state.workspace;
     const switched = nextKey !== threadKey;
@@ -142,17 +148,21 @@ export function createTimeline(state) {
           el.className = 'msg ' + (m.role === 'user' ? 'user' : 'assistant');
           el.innerHTML = `<header class="msg-head"><strong></strong><small></small></header>
             <details class="thought" hidden><summary></summary><div></div></details>
-            <div class="tool-steps"></div><div class="msg-body"></div><div class="result-list"></div>`;
+            <div class="tool-steps"></div><div class="msg-body"></div><div class="result-list"></div>
+            <footer class="turn-foot"><small class="turn-stats" title="${estimateNote}"></small>
+              <span class="fork-actions"><button data-fork="${esc(m.id)}">${icon('branch')}Fork from here</button>
+                <button data-fork-harness="${esc(m.id)}" title="Fork with another harness" aria-label="Fork with another harness">${icon('down')}</button></span></footer>`;
           entries.append(el);
           node = { el };
           nodes.set(m.id, node);
-          el.querySelector('strong').innerHTML = m.role === 'user' ? 'You' : badge(m.harness, state.harnesses);
+          el.querySelector('strong').innerHTML = m.role === 'user' ? 'You' : badge(m.harness, state.harnesses) +
+            (m.adoptedFrom ? '<span class="winner-label">Adopted winner</span>' : '');
         }
         const el = node.el;
         if (node.status !== m.status) {
           node.status = m.status;
           el.querySelector('header small').textContent = m.status === 'running' ? 'Streaming…' :
-            new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.durationMs != null ? ' · ' + seconds(m.durationMs) : '');
+            new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
         if (m.thoughts) {
           const thought = el.querySelector('details');
@@ -171,12 +181,15 @@ export function createTimeline(state) {
         }
         const content = m.content || (m.status === 'running' && !m.thoughts ? 'Thinking…' : '');
         if (content !== node.content) {
-          el.querySelector('.msg-body').innerHTML = renderMarkdown(content);
+          el.querySelector('.msg-body').innerHTML = m.delegationResults
+            ? `<div class="delegation-heading"><strong>Parallel delegation</strong><button class="compare-btn" data-compare="${esc(m.id)}" title="Compare these answers and add available arena harnesses">${icon('studio')}Compare side-by-side</button></div>`
+            : renderMarkdown(content);
           node.content = content;
         }
         if (m.delegationResults) {
           el.querySelector('.result-list').innerHTML = resultCards(m.delegationResults, state.harnesses, state.sessions);
         }
+        metrics(m);
       }
     }
     if (!dirtyIds || switched) {
@@ -198,5 +211,5 @@ export function createTimeline(state) {
       markTurn();
     }
   }
-  return { sync, jump, markTurn };
+  return { sync, jump, markTurn, metrics };
 }

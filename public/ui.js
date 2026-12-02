@@ -11,15 +11,32 @@ export const badge = (harness, harnesses) => {
   return `<span class="agent-tag" style="--agent:${color}"><i></i>${esc(h?.short || harness)}</span>`;
 };
 
-export async function api(route, method = 'GET', body) {
+async function hostResponse(route, method, body) {
   const headers = {};
   const token = sessionStorage.getItem('agy_host_token');
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(route, { method, headers, body: JSON.stringify(body) });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Host returned ' + response.status);
-  return data;
+  if (!response.ok) throw new Error((await response.json()).error || 'Host returned ' + response.status);
+  return response;
+}
+
+export async function api(route, method = 'GET', body) {
+  return (await hostResponse(route, method, body)).json();
+}
+
+export async function downloadTranscript(sessionId, format) {
+  const response = await hostResponse('/api/sessions/' + sessionId + '/export?format=' + format, 'GET');
+  const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'conversation.' + format;
+  const nativeSave = window.webkit?.messageHandlers?.saveTranscript;
+  if (nativeSave) return nativeSave.postMessage({ filename, text: await response.text() });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
 
 let toastTimer;

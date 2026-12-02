@@ -6,6 +6,7 @@
  *   "#codex write unit tests for src/store.js"     -> spawns child session on `codex`
  *   "#grok check 2026 MCP spec changes"            -> spawns child session on `grok`
  *   "#claude #codex audit security in parallel"    -> spawns TWO parallel child sessions!
+ *   "#arena compare implementation plans"         -> compares the top installed harnesses
  */
 
 export const HARNESS_ALIASES = {
@@ -37,32 +38,41 @@ export const HARNESS_META = {
 
 /**
  * Parse leading `#harness` directives from a prompt.
- * Returns `{ targets: string[], cleanPrompt: string, isDelegation: boolean }`.
+ * Only consume leading directives. Keep line breaks and indentation in the task itself.
  */
 export function parseDelegation(input) {
   const raw = String(input || '').trim();
-  if (!raw.startsWith('#')) {
-    return { targets: [], cleanPrompt: raw, isDelegation: false };
-  }
-  const tokens = raw.split(/\s+/);
   const targets = [];
-  let idx = 0;
-  while (idx < tokens.length && tokens[idx].startsWith('#')) {
-    const key = tokens[idx].slice(1).toLowerCase();
-    if (!Object.hasOwn(HARNESS_ALIASES, key)) break;
-    const mapped = HARNESS_ALIASES[key];
-    if (!targets.includes(mapped)) targets.push(mapped);
-    idx += 1;
+  let rest = raw, arena = false;
+  while (rest.startsWith('#')) {
+    const tag = rest.match(/^#([\w-]+)(?=\s|$)/);
+    if (!tag) break;
+    const key = tag[1].toLowerCase();
+    if (key === 'arena') arena = true;
+    else if (Object.hasOwn(HARNESS_ALIASES, key)) {
+      if (!targets.includes(HARNESS_ALIASES[key])) targets.push(HARNESS_ALIASES[key]);
+    } else break;
+    rest = rest.slice(tag[0].length).trimStart();
   }
-  if (!targets.length) {
-    return { targets: [], cleanPrompt: raw, isDelegation: false };
-  }
-  const cleanPrompt = tokens.slice(idx).join(' ').trim();
-  return {
-    targets,
-    cleanPrompt: cleanPrompt || raw,
-    isDelegation: true,
-  };
+  return { targets, cleanPrompt: arena ? rest : rest || raw, isDelegation: arena || targets.length > 0, ...(arena && { arena }) };
+}
+
+export function arenaTargets(harnesses, demo = false) {
+  if (demo) return ['agy', 'claude', 'codex'];
+  return Object.keys(HARNESS_META).filter(id => id !== 'demo' && harnesses[id]?.installed).slice(0, 3);
+}
+
+// A fork must start a new provider conversation. An adopted answer also lives in
+// the host transcript, outside the parent's previous provider conversation.
+export function continuationPrompt(session, prompt) {
+  const messages = session.messages || [];
+  if (!messages.length || !(session.forkedFromMessageId || session.worktree || messages.some(m => m.adoptedFrom))) return prompt;
+  const history = messages.map(m => {
+    const speaker = m.role === 'user' ? 'User' : HARNESS_META[m.harness]?.label || 'Assistant';
+    const cards = (m.delegationResults || []).map(r => `[${r.harness} · ${r.status}] ${r.snippet}`);
+    return [`[${speaker}${m.adoptedFrom ? ' · adopted winner' : ''}]\n${m.content}`, ...cards].join('\n');
+  });
+  return ['[AntigravityHost conversation history]', ...history, '[Current user request]', prompt].join('\n\n');
 }
 
 /**

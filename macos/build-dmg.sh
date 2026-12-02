@@ -5,7 +5,7 @@ cd "$ROOT"
 
 zsh macos/build-app.sh
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 APP="AntigravityHost.app"
 DMG="AntigravityHost-v${VERSION}-Universal.dmg"
 STAGE="$(mktemp -d)"

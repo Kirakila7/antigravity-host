@@ -148,6 +148,7 @@ flowchart LR
 
 | Input in Composer | What AntigravityHost Does |
 | --- | --- |
+| `#arena review the session migration` | Opens a live comparison across the top three installed harnesses. Demo mode simulates AGY, Claude and Codex. |
 | `Refactor src/auth.ts and run tests` | Runs directly in the current `agy` session (multi-turn `--conversation`). |
 | `#claude review the diff for security edge cases` | Spawns a child **Claude Code** session in the same workspace. |
 | `#claude #codex audit performance and write benchmarks` | Spawns **two parallel child sessions** under the current thread and streams both live. |
@@ -155,6 +156,22 @@ flowchart LR
 | Click **Handoff → Claude Code** in top bar | Packages workspace path + recent turns and seamlessly continues in Claude Code. |
 
 Supported `#` aliases: `#agy` / `#antigravity`, `#claude` / `#cc` / `#claude-code`, `#codex` / `#openai`, `#gemini`, `#grok`, `#muse`, `#dsh` / `#deepseek`, `#demo`.
+
+### Arena, worktrees and conversation history (v0.3.0)
+
+**Compare side-by-side** reopens a delegation and starts any missing arena harnesses on the original task. **Adopt & Continue Winner** copies the complete selected answer into the parent conversation and includes it in the next prompt. Each card shows the reasoning and tools its CLI reports. Token counts use four output characters per token, including reasoning. Speed averages that estimate over the elapsed run.
+
+The branch button beside **New session** or in the composer enables **Isolated Worktree**. Each isolated session or delegate starts at the source checkout’s committed HEAD on its own `agy-host/<slug>` branch under `~/.antigravity-host/worktrees/<repoHash>/<slug>` by default. Open **Changes** and choose a checkout to follow its diff. Adoption transfers the answer. Each checkout keeps its own edits and commits.
+
+**Fork from here** copies the transcript through the selected message into a child conversation. Use its dropdown to choose another harness. **Export Markdown** and **Export JSON** are available from conversation actions and the command palette. Downloads include reasoning, tool steps and the available delegation results.
+
+| Local API | Request |
+| --- | --- |
+| `POST /api/worktrees` | `{ "workspace": "/path/to/repo", "slug": "review" }` (slug optional) |
+| `GET /api/worktrees?workspace=…` | Returns registered checkouts with `path`, `branch` and `changedFileCount` |
+| `POST /api/worktrees/cleanup` | `{ "path": "<returned worktree path>" }` removes a clean, host-owned checkout and retains the branch |
+| `POST /api/sessions/:id/fork` | Optional `upToMessageId`, `harness` and `isolatedWorktree` fields |
+| `GET /api/sessions/:id/export?format=md\|json` | Downloads the selected transcript |
 
 ---
 

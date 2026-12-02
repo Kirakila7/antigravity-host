@@ -1,7 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-@interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply>
 @property NSWindow *window;
 @property WKWebView *webView;
 @property NSStatusItem *statusItem;
@@ -78,6 +78,31 @@
     [self.webView reload];
 }
 
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
+    if (!message.frameInfo.mainFrame || ![origin.protocol isEqualToString:@"http"] ||
+        ![origin.host isEqualToString:@"127.0.0.1"] || origin.port != self.port ||
+        ![message.body isKindOfClass:NSDictionary.class]) {
+        reply(nil, @"Invalid transcript request.");
+        return;
+    }
+    NSString *name = message.body[@"filename"], *text = message.body[@"text"];
+    if (![name isKindOfClass:NSString.class] || ![text isKindOfClass:NSString.class] ||
+        ![@[@"md", @"json"] containsObject:name.pathExtension]) {
+        reply(nil, @"Invalid transcript format.");
+        return;
+    }
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = name.lastPathComponent;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        NSError *error = nil;
+        if (result == NSModalResponseOK) [text writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error];
+        reply(error ? nil : @(result == NSModalResponseOK), error.localizedDescription);
+    }];
+}
+
 - (void)openInBrowser:(id)sender {
     NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%ld/", (long)self.port]];
     [NSWorkspace.sharedWorkspace openURL:url];
@@ -142,6 +167,7 @@
     self.window.minSize = NSMakeSize(420, 560);
 
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    [cfg.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"saveTranscript"];
     cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
     self.webView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:cfg];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
