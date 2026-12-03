@@ -31,10 +31,13 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 | --- | :---: | :---: | :---: |
 | **Primary Engine** | **Google Antigravity (`agy`)** | OpenAI Codex | Multi-CLI Worktrees |
 | **Dual Interface (`Studio (DSH)` ⇄ `Antigravity Native`)** | ✅ 1-Click (`Alt+V`), shared SSE | ❌ Single UI | ❌ Single UI |
+| **Multi-Agent Split Arena (`#arena` + Adopt Winner)** | ✅ 3-Column Live Compare | ❌ | ❌ |
+| **Isolated Git Worktrees per Session / Delegate** | ✅ Managed Branches + Safe Cleanup | ❌ | ✅ |
+| **Cross-Device `Plan → Approve` Gate (Desktop ↔ iPhone)** | ✅ Race-Safe SSE Sync | ❌ | ❌ |
+| **Workspace Files Explorer + `@file` + `/slash` Recipes** | ✅ Canonical Safe + Custom CRUD | Partial | Partial |
+| **Embedded Workspace Terminal Drawer (`⌘J`)** | ✅ Live SSE + Safe Demo Sim | ❌ | ✅ |
+| **Instant Bilingual UI (`EN / 中文`) + Voice + Drag-Drop** | ✅ 1-Click Zero Reload | ❌ | ❌ |
 | **Native `agy` `stream-json` + Effort/Mode + Plugins/MCP** | ✅ Built-in | ❌ | Partial |
-| **`#` Parallel Delegation + Auto Result Backflow Cards** | ✅ Nested tree + backflow | ✅ | Via workers |
-| **Built-in Live Colored Git Diff & Artifacts Pane** | ✅ Built-in | Partial | ✅ |
-| **1-Click Cross-Harness Handoff + `⌘K` Global Search** | ✅ | ✅ | Manual |
 | **Installable Offline Mobile PWA + Vector QR Pairing** | ✅ Zero-dep SVG + SW | ✅ | Desktop focus |
 | **Native macOS Universal App + Menu Bar** | ✅ `arm64` + `x86_64` | Web focus | ✅ Electron |
 | **npm Dependencies** | **0** | Heavy | Heavy |
@@ -42,22 +45,39 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 
 ---
 
-## Screenshots / 双界面实机预览 (v0.2.0)
+## Screenshots / 全功能实机画廊 (v0.5.0)
 
-**One host, two native-grade interfaces.** Click **Studio** or **Antigravity Native**, or press **Alt+V**, to switch views even mid-stream. Both views share the exact same live SSE connection, conversation tree, draft input, and reasoning state. Press **⌘K / Ctrl+K** anywhere to fuzzy-search sessions, individual messages, workspaces, harnesses, and actions.
-
-- **Studio (DSH / Codex-Style Power Workspace)**: Collapsible workspace tree, session pinning, unread dots, compact turn navigator, `Flat` vs `Mica Floating` surfaces, and automatic parent result backflow cards when `#claude #codex` children finish.
-- **Antigravity Native**: Calm Google Antigravity IDE/Manager look & feel with grouped Conversations inbox, collapsible `Thought for X.Xs` disclosure, structured tool execution rows (`Read` / `Edit` / `Run`), floating rounded Composer Capsule, auto-extracted **Artifacts** (Plans, Summaries, Code with 1-click Copy), and **Changes** with a real syntax-colored unified Git diff viewer.
+**One host. Zero dependencies. Five releases of polish.** Switch between **Studio (DSH)** and **Antigravity Native** (`Alt+V`), flip **EN / 中文** in one click, compare 3 models in **`#arena`**, run isolated Git worktrees, approve plans from your iPhone, inspect `@file` & colored Git diffs, or pop open the **`⌘J` Terminal Drawer**.
 
 <table>
   <tr>
     <td width="50%">
-      <strong>Antigravity Native (Dark Obsidian) + Auto Artifacts Pane</strong><br/>
+      <strong>3-Agent Split Arena (<code>#arena</code>) + Adopt Winner</strong><br/>
+      <img src="./docs/arena-compare.png" alt="3-Agent Split Arena Compare" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Bilingual <code>中文</code> Studio + <code>⌘J</code> Live Terminal Drawer</strong><br/>
+      <img src="./docs/zh-studio-terminal.png" alt="Chinese Studio and Terminal Drawer" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Antigravity Native (Dark) + Auto Artifacts Pane</strong><br/>
       <img src="./docs/native-dark.png" alt="Antigravity Native Dark Mode and Artifacts" width="100%" />
     </td>
     <td width="50%">
-      <strong>Antigravity Native (Warm Paper) + Live Colored Unified Diff</strong><br/>
+      <strong>Antigravity Native (Warm Paper) + Live Colored Git Diff</strong><br/>
       <img src="./docs/native-diff.png" alt="Antigravity Native Paper Mode and Unified Diff" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Files Explorer + <code>@file</code> + <code>/slash</code> Recipes + Plan Gate</strong><br/>
+      <img src="./docs/plan-approval-files.png" alt="Files Explorer and Slash Recipes" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>Antigravity Native (Paper) + Showcase Cards + Terminal</strong><br/>
+      <img src="./docs/en-native-terminal.png" alt="English Antigravity Native and Terminal Drawer" width="100%" />
     </td>
   </tr>
   <tr>
