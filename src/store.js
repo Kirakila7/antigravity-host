@@ -3,6 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+const builtins = [
+  ['review', 'Review the current changes. Identify correctness issues and missing tests, with file references.'],
+  ['test', 'Run the relevant tests and report failures, their causes, and the commands used.'],
+  ['fix', 'Diagnose the reported issue, implement a focused fix, and verify it with the relevant tests.'],
+  ['plan', 'Draft an implementation plan with concrete steps and verification. Wait for approval before making changes.'],
+  ['diff', 'Summarize the working tree and staged changes. Highlight behavior changes and affected files.'],
+  ['arena', 'Compare approaches to the current workspace changes and recommend a next step.'],
+].map(([name, prompt]) => ({ id: name, name, prompt, builtin: true }));
+
 export function defaultDataDir() {
   return process.env.AGY_HOST_DATA_DIR || path.join(os.homedir(), '.antigravity-host');
 }
@@ -21,6 +30,8 @@ export class HostStore {
       token: crypto.randomBytes(24).toString('base64url'),
       workspaces: [],
       activeWorkspace: '',
+      workspaceRoots: {},
+      recipes: [],
       doneBridge: {
         endpoint: 'http://127.0.0.1:48920/mcp',
         token: '',
@@ -45,6 +56,7 @@ export class HostStore {
                 messages: (s.messages || []).map(m => ({ durationMs: null, ...m })),
               })),
               workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
+              recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
             };
           }
         } catch {
@@ -68,8 +80,12 @@ export class HostStore {
     fs.renameSync(tmp, this.statePath);
   }
 
-  ensureWorkspace(dir) {
+  ensureWorkspace(dir, { rebind = false } = {}) {
     const clean = path.resolve(dir || process.cwd());
+    // Keep the display path, but bind file access to the directory registered here.
+    if (rebind || !this.state.workspaceRoots[clean]) {
+      try { this.state.workspaceRoots[clean] = fs.realpathSync(clean); } catch { /* A historical workspace can be offline. */ }
+    }
     if (!this.state.workspaces.includes(clean)) {
       this.state.workspaces.unshift(clean);
       this.state.workspaces = this.state.workspaces.slice(0, 12);
@@ -77,6 +93,45 @@ export class HostStore {
     this.state.activeWorkspace = clean;
     this.save();
     return clean;
+  }
+
+  listRecipes() { return [...builtins, ...this.state.recipes]; }
+
+  _writeRecipes(recipes) {
+    const previous = this.state.recipes;
+    this.state.recipes = recipes;
+    try { this.save(); }
+    catch (err) { this.state.recipes = previous; throw err; }
+  }
+
+  saveRecipe({ id, name, prompt }) {
+    if (typeof name !== 'string' || !/^\/?[a-z][a-z0-9-]{0,31}$/.test(name)) throw new Error('Use a command name of 1–32 lowercase letters, digits or hyphens, starting with a letter.');
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4000 || prompt.includes('\0')) throw new Error('Enter a prompt of 1–4000 characters.');
+    name = name.replace(/^\//, '');
+    const existing = this.state.recipes.find(r => r.id === id);
+    if (id !== undefined && !existing) throw new Error('Choose an existing custom recipe to edit.');
+    if (this.listRecipes().some(r => r.name === name && r.id !== id)) throw new Error('This command name is already in use.');
+    if (!existing && this.state.recipes.length >= 64) throw new Error('Custom recipe limit reached (64).');
+    const recipe = { id: id ?? crypto.randomUUID(), name, prompt: prompt.trim(), builtin: false };
+    this._writeRecipes(existing ? this.state.recipes.map(r => r === existing ? recipe : r) : [...this.state.recipes, recipe]);
+    return recipe;
+  }
+
+  deleteRecipe(id) {
+    if (builtins.some(r => r.id === id)) throw new Error('Built-in recipes are read-only.');
+    const index = this.state.recipes.findIndex(r => r.id === id);
+    if (index < 0) return false;
+    this._writeRecipes(this.state.recipes.filter(r => r.id !== id));
+    return true;
+  }
+
+  expandRecipe(text) {
+    const command = text.match(/^\/([a-z][a-z0-9-]*)(?=\s|$)/);
+    const recipe = command && this.listRecipes().find(r => r.name === command[1]);
+    if (!recipe) return { text };
+    const task = text.slice(command[0].length).trim();
+    if (recipe.id === 'arena') return { text: '#arena ' + (task || recipe.prompt) };
+    return { text: [recipe.prompt, task].filter(Boolean).join('\n\n'), ...(recipe.id === 'plan' && { mode: 'plan' }) };
   }
 
   listSessions() {
@@ -138,6 +193,12 @@ export class HostStore {
   appendMessage(sessionId, msg) {
     const s = this.getSession(sessionId);
     if (!s) return null;
+    const entry = this._appendMessage(s, msg);
+    this.save();
+    return entry;
+  }
+
+  _appendMessage(s, msg) {
     const entry = {
       id: crypto.randomUUID(),
       role: msg.role || 'assistant',
@@ -147,6 +208,9 @@ export class HostStore {
       tools: Array.isArray(msg.tools) ? msg.tools : [],
       status: msg.status || 'done',
       durationMs: msg.durationMs ?? null,
+      ...(msg.mode && { mode: msg.mode }),
+      ...(msg.expandedPrompt && { expandedPrompt: msg.expandedPrompt }),
+      ...(msg.attachments?.length && { attachments: msg.attachments }),
       ...(msg.thoughtDurationMs != null && { thoughtDurationMs: msg.thoughtDurationMs }),
       ...(msg.adoptedFrom && { adoptedFrom: msg.adoptedFrom }),
       ...(msg.arena && { arena: true }),
@@ -160,8 +224,28 @@ export class HostStore {
       const title = entry.content.replace(/\s+/g, ' ').trim();
       if (title) s.title = title.length > 64 ? title.slice(0, 63).trimEnd() + '…' : title;
     }
-    this.save();
     return entry;
+  }
+
+  // Persist both messages, the gate decision (if any), and running state before starting the CLI.
+  beginRun(session, userTurn) {
+    const before = { ...session }, messageCount = session.messages.length;
+    const origin = this.getSession(session.parentId);
+    const notice = origin?.messages.find(m => m.id === session.delegationMessageId);
+    const previousCards = notice?.delegationResults?.slice(), previousTime = origin?.updatedAt;
+    try {
+      const userMsg = this._appendMessage(session, { ...userTurn, role: 'user' });
+      const assistantMsg = this._appendMessage(session, { role: 'assistant', mode: session.mode, status: 'running' });
+      const parent = this.updateDelegationResult(session, assistantMsg);
+      this.updateSession(session.id, { status: 'running', unread: false, durationMs: null });
+      return { userMsg, assistantMsg, parent };
+    } catch (err) {
+      // Keep live object identities for other running sessions and SSE listeners.
+      Object.assign(session, before);
+      session.messages.length = messageCount;
+      if (previousCards) { notice.delegationResults = previousCards; origin.updatedAt = previousTime; }
+      throw err;
+    }
   }
 
   updateSession(sessionId, patch) {

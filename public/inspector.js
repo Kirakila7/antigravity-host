@@ -1,12 +1,14 @@
 import { $, esc, icon, api, copyText, notify, guarded } from './ui.js';
 import { extractArtifacts, colorDiff, renderMarkdown } from './markdown.js';
+import { createFileExplorer } from './files.js';
 
-export function createInspector(state, active, openSession) {
+export function createInspector(state, active, openSession, attachFile) {
   let tab, gitRequest = 0, diffRequest = 0, gitWorkspace, selectedFile, diff, linesVisible;
   let member = '', gitLoading = false, fileListHTML;
   let artifacts = [], artifactHTML, artifactSession, taskRequest = 0, tasks = [];
   const tasksPending = new Set(), artifactCache = new Map();
   const workspace = () => active()?.workspace || state.workspace;
+  const explorer = createFileExplorer(workspace, attachFile);
   const pane = id => $('#pane-' + id);
   const empty = (glyph, heading, body) => `<div class="pane-empty">${icon(glyph)}<h3>${esc(heading)}</h3><p>${esc(body)}</p></div>`;
 
@@ -184,6 +186,7 @@ export function createInspector(state, active, openSession) {
       pane(btn.dataset.tab).hidden = !chosen;
     }
     if (tab === 'changes') void refreshGit();
+    if (tab === 'files') explorer.refresh();
     if (tab === 'artifacts') renderArtifacts();
     if (tab === 'ecosystem') renderEcosystem();
     if (tab === 'done') void refreshTasks();
@@ -192,10 +195,14 @@ export function createInspector(state, active, openSession) {
     select, renderArtifacts,
     contextChanged() {
       if (tab === 'changes' && workspace() !== gitWorkspace) void refreshGit();
+      if (tab === 'files') explorer.contextChanged();
       if (tab === 'artifacts') renderArtifacts();
       if (tab === 'done') renderTasks();
     },
-    runFinished(ws) { if (tab === 'changes' && (ws === workspace() || ws === member)) void refreshGit(); },
+    runFinished(ws) {
+      if (tab === 'changes' && (ws === workspace() || ws === member)) void refreshGit();
+      if (tab === 'files' && ws === workspace()) explorer.refresh();
+    },
     taskSynced(result) {
       if (result.ok === false) notify('D-one could not check off the task: ' + result.error);
       if (tab === 'done') void refreshTasks();

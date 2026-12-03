@@ -43,6 +43,13 @@ function markdownTurn(message, depth = 2) {
   const speaker = message.role === 'user' ? 'You' : HARNESS_META[message.harness]?.label || message.harness || 'Assistant';
   const meta = [message.status, message.durationMs != null && (message.durationMs / 1000).toFixed(1) + 's'].filter(Boolean);
   const parts = [`${heading} ${speaker}`, meta.join(' · '), message.content];
+  for (const file of message.attachments || []) {
+    parts.push(`@${file.path}${file.truncated ? ' (excerpt)' : ''}\n\n` + file.content.split('\n').map(line => '    ' + line).join('\n'));
+  }
+  if (message.approval) {
+    const { status, targetMode, note } = message.approval;
+    parts.push('Plan approval · ' + status + (status === 'approved' ? ' · ' + targetMode : '') + (note ? '\n\n' + note : ''));
+  }
   if (message.adoptedFrom) parts.push(`Adopted from ${message.adoptedFrom.childId} (turn ${message.adoptedFrom.messageId}).`);
   if (message.thoughts) parts.push(`${heading}# Reasoning\n\n${message.thoughts}`);
   if (message.tools?.length) {

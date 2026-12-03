@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { HostStore } from './store.js';
 import { createRunManager } from './runs.js';
 import { GitWorktrees, readGitDiff, resolveGitMember } from './git.js';
+import { captureAttachments, listWorkspaceFiles, readWorkspaceFile } from './files.js';
 import { arenaTargets, continuationPrompt, parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
 import { exportTranscript, forkMessages, resultMessage } from './transcript.js';
 import { discoverHarnesses, discoverAgyEcosystem, inspectGitWorkspace, getLanAddresses } from './discovery.js';
@@ -14,7 +15,7 @@ import { generateQrSvg } from './qr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -100,6 +101,54 @@ export async function createHostServer({
     }
     if (session.worktree) await trees.ownedCheckout(session.workspace, session.worktree.id);
   }
+  async function fileWorkspace(ws) {
+    if (typeof ws !== 'string' || !path.isAbsolute(ws) || ws.split(/[/\\]/).includes('..')) throw new Error('Unknown workspace.');
+    const managed = await trees.root();
+    if (ws.startsWith(managed + path.sep)) {
+      if (removing.has(ws)) throw new Error('Worktree is unavailable.');
+      await trees.ownedCheckout(ws);
+      return ws;
+    }
+    if (!store.state.workspaces.includes(ws) && !store.state.sessions.some(s => (s.projectWorkspace || s.workspace) === ws)) {
+      throw new Error('Unknown workspace.');
+    }
+    const real = await fs.promises.realpath(ws);
+    if (real === managed || real.startsWith(managed + path.sep) ||
+        (store.state.workspaceRoots[ws] && real !== store.state.workspaceRoots[ws]) || !(await fs.promises.stat(real)).isDirectory()) {
+      throw new Error('Workspace registration no longer matches the directory.');
+    }
+    store.state.workspaceRoots[ws] ??= real; // Pin a pre-v0.4 registration on first use.
+    return real;
+  }
+
+  function pendingPlan(session, messageId) {
+    const index = session.messages.findIndex(m => m.id === messageId);
+    const plan = session.messages[index];
+    const request = session.messages[index - 1];
+    if (request?.role !== 'user' || plan.role !== 'assistant' || plan.status !== 'done' ||
+        plan.approval?.planMessageId !== messageId || !plan.content.trim()) {
+      throw new Error('Choose a completed plan in this session.');
+    }
+    if (plan.approval.status !== 'pending') throw conflict('This plan has already been resolved.');
+    return { plan, request };
+  }
+
+  function planContext({ plan, request }, instruction) {
+    return ['[Original request]', request.expandedPrompt ?? request.content, '[Plan]', plan.content, '[Current user request]', instruction].join('\n\n');
+  }
+
+  // sessionAction holds the lock. Keep the gate pending if its snapshot cannot be written.
+  function commitDecision(session, plan, fields, commit) {
+    const previous = plan.approval, mode = session.mode, updatedAt = session.updatedAt;
+    plan.approval = { ...previous, ...fields, resolvedAt: Date.now() };
+    try { return commit(plan.approval); }
+    catch (err) {
+      plan.approval = previous;
+      Object.assign(session, { mode, updatedAt });
+      throw err;
+    }
+  }
+
   async function location(source, isolated, harness) {
     if (!isolated) return { workspace: source.workspace };
     const worktree = await trees.create(source.workspace, harness + '-' + crypto.randomUUID().slice(0, 12));
@@ -109,7 +158,7 @@ export async function createHostServer({
     return arenaTargets(simulated ? {} : await discoverHarnesses(), simulated);
   }
 
-  async function delegate(session, task, targets, { raw, notice, arena, isolated, simulated }) {
+  async function delegate(session, task, targets, { raw, expandedPrompt, notice, arena, isolated, simulated, attachments }) {
     const locations = [];
     try {
       for (const target of targets) {
@@ -125,7 +174,7 @@ export async function createHostServer({
     const history = notice ? session.messages.slice(0, session.messages.indexOf(notice) - 1) : session.messages;
     const harnessPrompt = continuationPrompt({ ...session, messages: history }, task);
     if (!notice) {
-      store.appendMessage(session.id, { role: 'user', content: raw });
+      store.appendMessage(session.id, { role: 'user', content: raw, expandedPrompt, attachments });
       notice = store.appendMessage(session.id, { content: 'Parallel delegation', delegationResults: [], arena, isolatedWorktree: isolated });
     } else {
       notice.arena = true;
@@ -138,7 +187,7 @@ export async function createHostServer({
         delegationMessageId: notice.id, effort: session.effort, mode: session.mode, sandbox: session.sandbox, simulated,
       });
       broadcast('session_created', { session: child });
-      executeOnSession(child, task, { notifyParent: false, harnessPrompt });
+      executeOnSession(child, task, { notifyParent: false, harnessPrompt, attachments });
       return child;
     });
     broadcast('session_updated', { session });
@@ -206,7 +255,7 @@ export async function createHostServer({
       res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
       sseClients.add(res);
       // An authoritative snapshot closes the bootstrap/connect gap and repairs missed deltas on reconnect.
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions: store.listSessions(), workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace })}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions: store.listSessions(), workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace, recipes: store.listRecipes() })}\n\n`);
       discoverAgyEcosystem({ maxWaitMs: 0 }).then(agy => {
         if (sseClients.has(res)) res.write(`event: ecosystem_updated\ndata: ${JSON.stringify({ agy })}\n\n`);
       }).catch(() => {});
@@ -242,7 +291,38 @@ export async function createHostServer({
         workspaces: store.state.workspaces,
         activeWorkspace: store.state.activeWorkspace,
         sessions: store.listSessions(),
+        recipes: store.listRecipes(),
       });
+    }
+
+    if (req.method === 'GET' && ['/api/files', '/api/file'].includes(pathname)) {
+      const disconnected = new AbortController();
+      res.once('close', () => disconnected.abort());
+      try {
+        const query = urlObj.searchParams;
+        const root = await fileWorkspace(query.get('workspace') ?? store.state.activeWorkspace);
+        return sendJson(res, 200, pathname === '/api/files'
+          ? await listWorkspaceFiles(root, query.get('q') || '', disconnected.signal)
+          : await readWorkspaceFile(root, query.get('path'), disconnected.signal));
+      } catch (err) { return sendJson(res, 400, { error: err.message }); }
+    }
+
+    if (pathname === '/api/recipes' && req.method === 'GET') return sendJson(res, 200, { recipes: store.listRecipes() });
+    if (pathname === '/api/recipes' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const recipe = store.saveRecipe(body);
+        broadcast('recipes_updated', { recipes: store.listRecipes() });
+        return sendJson(res, body.id ? 200 : 201, { recipe });
+      } catch (err) { return sendJson(res, 400, { error: err.message }); }
+    }
+    const recipeMatch = pathname.match(/^\/api\/recipes\/([^/]+)$/);
+    if (recipeMatch && req.method === 'DELETE') {
+      try {
+        if (!store.deleteRecipe(recipeMatch[1])) return sendJson(res, 404, { error: 'Recipe not found.' });
+        broadcast('recipes_updated', { recipes: store.listRecipes() });
+        return sendJson(res, 200, { ok: true });
+      } catch (err) { return sendJson(res, 400, { error: err.message }); }
     }
 
     if (req.method === 'GET' && ['/api/git', '/api/git/diff'].includes(pathname)) {
@@ -298,7 +378,7 @@ export async function createHostServer({
         const body = await readBody(req);
         const dir = String(body.path || '').trim();
         if (!dir || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return sendJson(res, 400, { error: 'Workspace directory does not exist.' });
-        const clean = store.ensureWorkspace(dir);
+        const clean = store.ensureWorkspace(dir, { rebind: true });
         broadcast('workspaces_updated', { workspaces: store.state.workspaces, activeWorkspace: clean });
         const git = await inspectGitWorkspace(clean);
         return sendJson(res, 200, { activeWorkspace: clean, workspaces: store.state.workspaces, git });
@@ -350,16 +430,27 @@ export async function createHostServer({
     const promptMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/prompt$/);
     if (req.method === 'POST' && promptMatch) {
       return sessionAction(req, res, promptMatch[1], async (session, body) => {
-        const text = String(body.prompt || '').trim();
-        if (!text) throw new Error('Prompt is empty');
+        const input = String(body.prompt || '').trim();
+        if (!input) throw new Error('Prompt is empty');
+        const revision = body.revisePlanMessageId === undefined ? null : pendingPlan(session, body.revisePlanMessageId);
+        if (revision && activeRuns.has(session.id)) throw conflict('Wait for the current run to finish before revising.');
+        const { text, mode } = revision ? { text: input, mode: 'plan' } : store.expandRecipe(input);
         const isolated = checkIsolation(body.isolatedWorktree) || Boolean(session.worktree);
         const parsed = parseDelegation(text);
+        if (revision && parsed.isDelegation) throw new Error('Revise the plan in its original conversation.');
         if (!parsed.cleanPrompt) throw new Error('Add a task after #arena.');
         await checkCheckout(session);
+        const fileRoot = body.attachmentWorkspace ?? session.workspace;
+        if (fileRoot !== session.workspace && !(session.worktree && !session.messages.length && fileRoot === session.projectWorkspace)) {
+          throw new Error('Attachments must come from this conversation’s workspace.');
+        }
+        const attachments = await captureAttachments(() => fileWorkspace(fileRoot), text, body.attachments, revision?.request.attachments);
+        const expandedPrompt = text !== input ? text : undefined;
 
         const patch = {};
         if (body.harness && !session.messages.length && Object.hasOwn(HARNESS_META, body.harness)) patch.harness = body.harness;
         for (const key of ['model', 'effort', 'mode']) if (typeof body[key] === 'string') patch[key] = body[key];
+        if (mode) patch.mode = mode;
         if (typeof body.sandbox === 'boolean') patch.sandbox = body.sandbox;
         const harness = patch.harness || session.harness;
         if (parsed.isDelegation) {
@@ -368,7 +459,7 @@ export async function createHostServer({
           const targets = [...new Set([...parsed.targets, ...top])];
           if (!targets.length) throw new Error('No harness CLIs are installed. Run the host with --demo to try the arena.');
           if (Object.keys(patch).length) store.updateSession(session.id, patch);
-          return delegate(session, parsed.cleanPrompt, targets, { raw: text, arena: Boolean(parsed.arena), isolated, simulated });
+          return delegate(session, parsed.cleanPrompt, targets, { raw: input, expandedPrompt, arena: Boolean(parsed.arena), isolated, simulated, attachments });
         }
 
         if (isolated && !session.worktree) {
@@ -376,7 +467,38 @@ export async function createHostServer({
           Object.assign(patch, await location(session, true, harness), { externalConversationId: '' });
         }
         if (Object.keys(patch).length) store.updateSession(session.id, patch);
-        return { delegated: false, session, ...executeOnSession(session, text) };
+        const start = () => executeOnSession(session, input, {
+          attachments, expandedPrompt, harnessPrompt: revision ? planContext(revision, text) : undefined,
+        });
+        const turn = revision ? commitDecision(session, revision.plan, { status: 'rejected', reason: 'revision' }, start) : start();
+        return { delegated: false, session, ...turn };
+      });
+    }
+
+    const approvalMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/approve$/);
+    if (req.method === 'POST' && approvalMatch) {
+      return sessionAction(req, res, approvalMatch[1], async (session, { messageId, decision, mode = 'auto', note = '' }) => {
+        if (!['approve', 'reject'].includes(decision) || !['auto', 'accept-edits'].includes(mode) ||
+            typeof note !== 'string' || note.length > 2000 || note.includes('\0')) throw new Error('Invalid approval decision, mode or note.');
+        const selected = pendingPlan(session, messageId);
+        const details = note.trim() ? { note: note.trim() } : {};
+        if (decision === 'reject') {
+          return commitDecision(session, selected.plan, { ...details, status: 'rejected' }, approval => {
+            store.updateSession(session.id, { updatedAt: approval.resolvedAt });
+            broadcast('session_updated', { session });
+            return { session, approval };
+          });
+        }
+        if (activeRuns.has(session.id)) throw conflict('Wait for the current run to finish before approving.');
+        await checkCheckout(session);
+        return commitDecision(session, selected.plan, { ...details, status: 'approved', targetMode: mode }, approval => {
+          session.mode = mode;
+          const instruction = ['Execute the approved plan.', approval.note].filter(Boolean).join('\n\n');
+          const turn = executeOnSession(session, instruction, {
+            harnessPrompt: planContext(selected, instruction), attachments: selected.request.attachments,
+          });
+          return { session, approval, ...turn };
+        });
       });
     }
 
@@ -389,12 +511,13 @@ export async function createHostServer({
         const notice = parent.messages[index];
         if (action === 'compare') {
           if (notice.arena || notice.winner) return { arena: true, noticeId, session: parent, children: [] };
-          const task = parseDelegation(parent.messages[index - 1].content).cleanPrompt;
+          const original = parent.messages[index - 1];
+          const task = parseDelegation(original.expandedPrompt ?? original.content).cleanPrompt;
           const simulated = demo || parent.simulated || parent.harness === 'demo';
           const targets = (await topHarnesses(simulated)).filter(id => !notice.delegationResults.some(r => r.harness === id));
           if (targets.length) await checkCheckout(parent);
           const isolated = checkIsolation(body.isolatedWorktree) || Boolean(parent.worktree || notice.isolatedWorktree);
-          return delegate(parent, task, targets, { notice, arena: true, simulated, isolated });
+          return delegate(parent, task, targets, { notice, arena: true, simulated, isolated, attachments: original.attachments });
         }
 
         const card = notice.delegationResults.find(r => r.childId === body.childId && r.messageId === body.messageId);

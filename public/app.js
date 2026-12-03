@@ -3,6 +3,8 @@ import { createTimeline, renderSessions } from './conversations.js';
 import { createInspector } from './inspector.js';
 import { createPalette } from './palette.js';
 import { createArena } from './arena.js';
+import { createComposerMenu } from './composer.js';
+import { createAlerts } from './alerts.js';
 import { activity, estimateNote, statsText } from './telemetry.js';
 
 const root = document.documentElement;
@@ -12,7 +14,7 @@ if (url.searchParams.has('token')) {
   url.searchParams.delete('token');
   history.replaceState(history.state, '', url);
 }
-const state = { sessions: [], workspaces: [], workspace: '', activeId: null, harnesses: {}, boot: null, demo: false };
+const state = { sessions: [], workspaces: [], workspace: '', activeId: null, harnesses: {}, recipes: [], boot: null, demo: false };
 const active = () => state.sessions.find(s => s.id === state.activeId);
 const draftKey = () => state.activeId || 'new:' + state.workspace;
 const defaults = { harness: 'agy', mode: 'auto', effort: 'high', sandbox: true };
@@ -25,7 +27,6 @@ const arena = createArena(state, async (parentId, noticeId, childId, messageId) 
   chooseSession(parentId);
   notify('Winner adopted in the parent conversation');
 });
-const inspector = createInspector(state, active, openSession);
 const input = $('#promptInput');
 const narrow = matchMedia('(max-width: 880px)');
 let folded;
@@ -35,6 +36,11 @@ let dirty = new Set();
 const acknowledging = new Set();
 const activeTab = () => pref('tab_' + root.dataset.view, root.dataset.view === 'native' ? 'artifacts' : 'ecosystem');
 const currentWorkspace = () => active()?.workspace || state.workspace;
+const composerMenu = createComposerMenu(state, currentWorkspace, composerChanged);
+const inspector = createInspector(state, active, openSession, file => { closeDrawer(); composerMenu.attach(file); });
+const alerts = createAlerts(chooseSession);
+const revisionPrefix = 'Revise this plan:';
+const revisionId = () => input.value.startsWith(revisionPrefix) && sessionStorage.getItem('agy_revision_' + draftKey());
 let newIsolation = pref('new_isolation', 'false') === 'true';
 const isolateDraft = () => Boolean(active()?.worktree) || (sessionStorage.getItem('agy_isolate_' + draftKey()) ?? String(!active() && newIsolation)) === 'true';
 
@@ -42,6 +48,11 @@ function rememberDraft() {
   const key = 'agy_draft_' + draftKey();
   if (input.value) sessionStorage.setItem(key, input.value);
   else sessionStorage.removeItem(key);
+}
+function composerChanged() {
+  if (!input.value.startsWith(revisionPrefix)) sessionStorage.removeItem('agy_revision_' + draftKey());
+  rememberDraft();
+  syncComposer();
 }
 function upsert(session) {
   const i = state.sessions.findIndex(s => s.id === session.id);
@@ -62,7 +73,8 @@ function syncComposer() {
   const s = active(), settings = s || defaults;
   const harness = harnessDrafts.get(draftKey()) || settings.harness;
   $('#harnessSelect').value = harness;
-  $('#modeSelect').value = settings.mode;
+  $('#modeSelect').value = revisionId() ? 'plan' : settings.mode;
+  $('#modeSelect').disabled = Boolean(revisionId());
   $('#effortSelect').value = settings.effort;
   $('#sandboxBtn').innerHTML = icon(settings.sandbox ? 'lock' : 'unlock');
   $('#sandboxBtn').setAttribute('aria-pressed', String(settings.sandbox));
@@ -162,6 +174,7 @@ async function switchWorkspace(path) {
   chooseSession(recent?.id || null, null, res.activeWorkspace);
 }
 function closePopovers() {
+  composerMenu.close();
   $('#hashMenu').hidden = true;
   $('#threadMenu').hidden = true;
   $('#threadMenuBtn').setAttribute('aria-expanded', 'false');
@@ -313,18 +326,21 @@ function hashMenu(filter = '') {
   $('#hashMenu').innerHTML = items.map(h => `<button type="button" data-hash="${esc(h.id)}"><strong>#${esc(h.id)}</strong><span>${esc(h.label)}</span></button>`).join('');
   $('#hashMenu').hidden = !items.length;
 }
-$('#hashBtn').onclick = () => { if ($('#hashMenu').hidden) hashMenu(); else closePopovers(); };
+$('#hashBtn').onclick = () => { composerMenu.close(); if ($('#hashMenu').hidden) hashMenu(); else closePopovers(); };
 $('#hashMenu').onclick = e => {
   const btn = e.target.closest('[data-hash]');
   if (btn) insertHarness(btn.dataset.hash);
 };
-input.oninput = () => {
+function suggest() {
   const match = input.value.match(/(?:^|\s)#([\w-]*)$/);
   if (match) hashMenu(match[1]); else $('#hashMenu').hidden = true;
-  rememberDraft();
-  syncSendButton();
-};
+  composerMenu.update();
+}
+input.oninput = () => { suggest(); composerChanged(); };
+input.onclick = suggest;
+input.onkeyup = e => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) suggest(); };
 input.onkeydown = e => {
+  if (composerMenu.keydown(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     $('#composerForm').requestSubmit();
@@ -340,13 +356,17 @@ async function send(raw, sample = false) {
   const settings = {
     harness: $('#harnessSelect').value, effort: $('#effortSelect').value,
     mode: $('#modeSelect').value, sandbox: $('#sandboxBtn').getAttribute('aria-pressed') === 'true', isolatedWorktree: isolateDraft(),
+    ...(!sample && revisionId() && { revisePlanMessageId: revisionId() }),
   };
   sending = true;
   syncComposer();
   let s = active();
   try {
     if (!s) {
+      const composedIn = currentWorkspace();
       s = await createSession(settings);
+      // The file picker showed the source workspace before this first isolated checkout existed.
+      if (s.worktree && composedIn !== s.workspace) settings.attachmentWorkspace = composedIn;
       if (!sample) { input.value = raw; rememberDraft(); }
     }
     $('#messages').scrollTop = $('#messages').scrollHeight;
@@ -355,7 +375,7 @@ async function send(raw, sample = false) {
     harnessDrafts.delete(s.id);
     if (!sample) {
       if (sessionStorage.getItem('agy_draft_' + initialKey) === raw) sessionStorage.removeItem('agy_draft_' + initialKey);
-      if (active()?.id === s.id && input.value === raw) { input.value = ''; rememberDraft(); }
+      if (active()?.id === s.id && input.value === raw) { input.value = ''; composerChanged(); }
     }
     closePopovers();
   } finally { sending = false; syncComposer(); }
@@ -375,6 +395,29 @@ async function compare(noticeId) {
   if (state.activeId === s.id) openCompare(result);
 }
 $('#messages').onclick = guarded(e => {
+  const action = e.target.closest('[data-plan-action]');
+  if (action) {
+    const id = state.activeId, messageId = action.closest('[data-mid]').dataset.mid, choice = action.dataset.planAction;
+    if (choice === 'revise') {
+      sessionStorage.setItem('agy_revision_' + id, messageId);
+      if (!input.value.startsWith(revisionPrefix)) input.value = revisionPrefix + ' ' + input.value;
+      composerChanged();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      return;
+    }
+    const card = action.closest('.approval-card');
+    card.inert = true;
+    return api('/api/sessions/' + id + '/approve', 'POST', {
+      messageId, decision: choice === 'reject' ? 'reject' : 'approve', ...(choice !== 'reject' && { mode: choice }),
+    }).then(({ session }) => {
+      // The SSE stream may have already delivered a newer execution delta.
+      const local = state.sessions.find(s => s.id === id);
+      if (local?.messages.find(m => m.id === messageId)?.approval?.status === 'pending') {
+        upsert(session); sidebar(); if (id === state.activeId) renderThread();
+      }
+    }).finally(() => { card.inert = false; });
+  }
   const compareId = e.target.closest('[data-compare]')?.dataset.compare;
   if (compareId) return compare(compareId);
   const fork = e.target.closest('[data-fork], [data-fork-harness]');
@@ -433,7 +476,7 @@ $('#threadMenuBtn').onclick = () => {
 };
 document.addEventListener('click', guarded(e => {
   if (!e.target.closest('.menu-wrap')) { $('#threadMenu').hidden = true; $('#threadMenuBtn').setAttribute('aria-expanded', 'false'); }
-  if (!e.target.closest('.composer')) $('#hashMenu').hidden = true;
+  if (!e.target.closest('.composer')) { $('#hashMenu').hidden = true; composerMenu.close(); }
   const action = e.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
   closePopovers();
@@ -449,6 +492,8 @@ document.addEventListener('click', guarded(e => {
 
 const palette = createPalette(state, () => [
   { label: 'New Session', glyph: 'plus', run: newSession },
+  { label: 'New Recipe', detail: 'Create or edit a slash command', glyph: 'book', run: composerMenu.openEditor },
+  ...alerts.actions(),
   { label: 'Compare side-by-side · #arena', glyph: 'studio', run: () => insertHarness('arena') },
   ...(active() ? ['md', 'json'].map(format => ({ label: format === 'md' ? 'Export Markdown' : 'Export JSON',
     glyph: 'file', run: () => downloadTranscript(state.activeId, format) })) : []),
@@ -477,7 +522,7 @@ document.addEventListener('keydown', e => {
   } else if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
     closePopovers(); closeDrawer();
   } else if (e.key === 'Tab' && activeDrawer && !document.querySelector('dialog[open]')) {
-    const buttons = [...$('#' + activeDrawer).querySelectorAll('button:not([disabled]), [tabindex="0"]')].filter(el => el.offsetParent && el.tabIndex >= 0);
+    const buttons = [...$('#' + activeDrawer).querySelectorAll('button:not([disabled]), input, select, summary, [tabindex="0"]')].filter(el => el.offsetParent && el.tabIndex >= 0);
     const edge = e.shiftKey ? buttons[0] : buttons.at(-1);
     if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? buttons.at(-1) : buttons[0])?.focus(); }
   }
@@ -535,11 +580,14 @@ function connect() {
   on('snapshot', data => {
     state.sessions = data.sessions;
     state.workspaces = data.workspaces;
+    state.recipes = data.recipes;
+    composerMenu.recipesChanged();
     if (state.activeId && !active()) chooseSession(state.sessions[0]?.id || null);
     else { sidebar(); renderThread(); acknowledge(); }
     inspector.runFinished(currentWorkspace());
   });
   on('workspaces_updated', data => { state.workspaces = data.workspaces; sidebar(); });
+  on('recipes_updated', ({ recipes }) => { state.recipes = recipes; composerMenu.recipesChanged(); });
   on('ecosystem_updated', ({ agy }) => {
     state.boot.agy = agy;
     if (activeTab() === 'ecosystem') inspector.select('ecosystem');
@@ -552,7 +600,7 @@ function connect() {
   }
   on('session_created', update);
   on('session_updated', update);
-  on('session_done', data => { update(data); inspector.runFinished(data.session.workspace); });
+  on('session_done', data => { update(data); void alerts.completed(data, state.activeId); inspector.runFinished(data.session.workspace); });
   for (const event of ['thought_delta', 'tool_event', 'message_delta']) on(event, data => {
     const s = state.sessions.find(s => s.id === data.sessionId);
     const m = s?.messages.at(-1)?.id === data.messageId ? s.messages.at(-1) : s?.messages.find(m => m.id === data.messageId);
@@ -576,8 +624,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) ackn
 async function boot() {
   try {
     const b = await api('/api/bootstrap');
-    Object.assign(state, { boot: b, demo: b.demo, workspace: b.activeWorkspace, workspaces: b.workspaces, sessions: b.sessions, harnesses: b.harnesses });
-    const saved = pref('session', null);
+    Object.assign(state, { boot: b, demo: b.demo, workspace: b.activeWorkspace, workspaces: b.workspaces, sessions: b.sessions, harnesses: b.harnesses, recipes: b.recipes });
+    const saved = url.searchParams.get('session') || pref('session', null);
     const initial = saved === '' ? null : state.sessions.find(s => s.id === saved) || state.sessions[0];
     state.activeId = initial?.id || null;
     if (initial) state.workspace = initial.projectWorkspace || initial.workspace;
@@ -586,6 +634,11 @@ async function boot() {
     $('#harnessSelect').innerHTML = $('#editSelect').innerHTML = options;
     $('#version').textContent = 'v' + b.version;
     preferences(); syncDrawer(); sidebar(); renderThread(); inspector.select(activeTab()); connect();
+    if (url.searchParams.has('session')) {
+      if (initial?.id === saved) timeline.jump(url.searchParams.get('turn'));
+      url.searchParams.delete('session'); url.searchParams.delete('turn');
+      history.replaceState(history.state, '', url);
+    }
   } catch (err) {
     $('#connectionLabel').textContent = 'Host unavailable';
     $('#entries').textContent = err.message;

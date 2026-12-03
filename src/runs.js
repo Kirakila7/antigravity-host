@@ -2,18 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { startHarnessRun } from './adapters.js';
 import { continuationPrompt, HARNESS_META } from './delegation.js';
 import { callDoneMcpTool } from './done-bridge.js';
+import { withAttachments } from './files.js';
 
 export function createRunManager(store, broadcast, demo) {
   const active = new Map();
 
-  function execute(session, prompt, { notifyParent = true, harnessPrompt } = {}) {
+  function execute(session, prompt, { notifyParent = true, harnessPrompt, attachments, expandedPrompt } = {}) {
     active.get(session.id)?.abort();
-    harnessPrompt ??= session.harness === 'agy' && session.externalConversationId ? prompt : continuationPrompt(session, prompt);
-    const userMsg = store.appendMessage(session.id, { role: 'user', content: prompt });
-    const assistantMsg = store.appendMessage(session.id, { role: 'assistant', status: 'running' });
+    const task = expandedPrompt ?? prompt;
+    harnessPrompt ??= session.harness === 'agy' && session.externalConversationId ? task : continuationPrompt(session, task);
+    harnessPrompt = withAttachments(harnessPrompt, attachments);
+    const { userMsg, assistantMsg, parent } = store.beginRun(session, { content: prompt, attachments, expandedPrompt });
     const ids = { sessionId: session.id, messageId: assistantMsg.id };
-    const parent = store.updateDelegationResult(session, assistantMsg);
-    store.updateSession(session.id, { status: 'running', unread: false, durationMs: null });
     broadcast('session_updated', { session, userMsg, assistantMsg });
     if (parent && notifyParent) broadcast('session_updated', { session: parent });
 
@@ -46,6 +46,9 @@ export function createRunManager(store, broadcast, demo) {
       assistantMsg.status = result.stopped ? 'stopped' : result.ok ? 'done' : 'error';
       if (!assistantMsg.content && result.text) assistantMsg.content = result.text;
       if (result.error) assistantMsg.content += (assistantMsg.content ? '\n\n' : '') + result.error;
+      if (assistantMsg.mode === 'plan' && assistantMsg.status === 'done' && assistantMsg.content.trim()) {
+        assistantMsg.approval = { status: 'pending', planMessageId: assistantMsg.id, targetMode: 'auto' };
+      }
       for (const t of assistantMsg.tools) {
         if (t.status !== 'running') continue;
         t.status = assistantMsg.status;
@@ -58,11 +61,11 @@ export function createRunManager(store, broadcast, demo) {
         durationMs: assistantMsg.durationMs,
         ...(result.conversationId ? { externalConversationId: result.conversationId } : {}),
       });
-      broadcast('session_done', { session, ok: result.ok, error: result.error || '' });
+      broadcast('session_done', { session, messageId: assistantMsg.id, ok: result.ok, error: result.error || '' });
       if (parent) broadcast('session_updated', { session: parent });
 
       const doneTaskId = session.doneTaskId;
-      if (result.ok && doneTaskId && !['synced', 'syncing'].includes(session.doneSync)) {
+      if (result.ok && assistantMsg.mode !== 'plan' && doneTaskId && !['synced', 'syncing'].includes(session.doneSync)) {
         session.doneSync = 'syncing';
         const completion = await callDoneMcpTool('done_complete_task', {
           task_id: doneTaskId,

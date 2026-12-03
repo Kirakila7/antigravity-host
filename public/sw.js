@@ -1,7 +1,8 @@
 // Only the public shell is available offline. Transcripts, pairing URLs and all API traffic stay network-only.
-const cacheName = 'antigravity-host-shell-0.3.0';
+const cacheName = 'antigravity-host-shell-0.4.0';
 const assets = ['/index.html', '/app.css', '/app.js', '/ui.js', '/palette.js', '/markdown.js', '/conversations.js',
-  '/inspector.js', '/arena.js', '/telemetry.js', '/icons.svg', '/mark.svg', '/manifest.json', '/icon-192.png', '/icon-512.png'];
+  '/inspector.js', '/files.js', '/composer.js', '/alerts.js', '/arena.js', '/telemetry.js',
+  '/icons.svg', '/mark.svg', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));
 });
@@ -19,4 +20,16 @@ self.addEventListener('fetch', event => {
   const entry = url.pathname === '/' ? '/index.html' : url.pathname;
   if (!assets.includes(entry)) return;
   event.respondWith(fetch(req).catch(async () => (await caches.open(cacheName)).match(entry)));
+});
+self.addEventListener('notificationclick', event => {
+  const { sessionId, messageId } = event.notification.data || {};
+  event.notification.close();
+  if (!sessionId) return;
+  event.waitUntil((async () => {
+    const [client] = await self.clients.matchAll({ type: 'window' });
+    if (client) {
+      await client.focus();
+      client.postMessage({ type: 'open-session', sessionId, messageId });
+    } else await self.clients.openWindow('/?' + new URLSearchParams({ session: sessionId, turn: messageId }));
+  })());
 });

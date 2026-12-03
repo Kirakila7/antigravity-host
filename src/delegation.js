@@ -9,6 +9,8 @@
  *   "#arena compare implementation plans"         -> compares the top installed harnesses
  */
 
+import { withAttachments } from './files.js';
+
 export const HARNESS_ALIASES = {
   agy: 'agy',
   antigravity: 'agy',
@@ -70,7 +72,8 @@ export function continuationPrompt(session, prompt) {
   const history = messages.map(m => {
     const speaker = m.role === 'user' ? 'User' : HARNESS_META[m.harness]?.label || 'Assistant';
     const cards = (m.delegationResults || []).map(r => `[${r.harness} · ${r.status}] ${r.snippet}`);
-    return [`[${speaker}${m.adoptedFrom ? ' · adopted winner' : ''}]\n${m.content}`, ...cards].join('\n');
+    const content = withAttachments(m.expandedPrompt ?? m.content, m.attachments);
+    return [`[${speaker}${m.adoptedFrom ? ' · adopted winner' : ''}]\n${content}`, ...cards].join('\n');
   });
   return ['[AntigravityHost conversation history]', ...history, '[Current user request]', prompt].join('\n\n');
 }

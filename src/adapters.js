@@ -139,13 +139,17 @@ function buildCliCommand(harness, binPath, prompt, session) {
     return { bin: binPath, args };
   }
   if (harness === 'claude') {
+    const planning = session.mode === 'plan';
     return {
       bin: binPath,
-      args: ['-p', prompt, '--verbose', '--output-format', 'stream-json', '--allowedTools', 'Read,Write,Edit,Glob,Grep'],
+      args: ['-p', prompt, '--verbose', '--output-format', 'stream-json',
+        ...(planning || session.mode === 'accept-edits' ? ['--permission-mode', planning ? 'plan' : 'acceptEdits'] : []),
+        '--allowedTools', planning ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep'],
     };
   }
   if (harness === 'codex') {
-    return { bin: binPath, args: ['exec', '--json', '--', prompt] };
+    const sandbox = session.mode === 'plan' ? 'read-only' : session.mode === 'accept-edits' ? 'workspace-write' : null;
+    return { bin: binPath, args: ['exec', '--json', ...(sandbox ? ['--sandbox', sandbox] : []), '--', prompt] };
   }
   if (harness === 'gemini') {
     return { bin: binPath, args: ['-p', prompt] };
@@ -197,6 +201,9 @@ export function startHarnessRun({
     };
   }
 
+  if (session.mode === 'plan' && !['agy', 'claude'].includes(harness)) {
+    prompt = 'Plan this task. Return the proposed steps and wait for approval before making changes.\n\n' + prompt;
+  }
   const spec = buildCliCommand(harness, binPath, prompt, session);
   const child = spawn(spec.bin, spec.args, {
     cwd: session.workspace || process.cwd(),
@@ -282,6 +289,7 @@ export function startHarnessRun({
 }
 
 function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta }) {
+  const planning = session.mode === 'plan';
   const controller = new AbortController();
   const wait = ms => delay(ms, undefined, { signal: controller.signal });
   const conversationId = session.externalConversationId || 'demo-' + session.id;
@@ -307,8 +315,10 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
       await wait(420);
       for (const [name, summary, ms] of [
         ['read_file', 'src/store.js', 180],
-        ['edit_file', 'src/store.js · session defaults', 260],
-        ['run_tests', 'node --test test/host.test.mjs', 330],
+        ...(planning ? [] : [
+          ['edit_file', 'src/store.js · session defaults', 260],
+          ['run_tests', 'node --test test/host.test.mjs', 330],
+        ]),
       ]) {
         const tool = { id: name, name, summary, status: 'running' };
         onTool(tool);
@@ -318,12 +328,15 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
         tools.push(result);
         onTool(result);
       }
-      const subject = prompt.split('[Current user request]\n\n').at(-1).split('\n')[0].slice(0, 100);
+      const request = session.messages.at(-2)?.content || prompt;
+      const subject = request.split('\n')[0].slice(0, 100);
       for (const chunk of [
         `Demo walkthrough for “${subject}”.\n\n`,
         '## Implementation plan\n' + (profile?.plan || '1. Read the saved session and keep existing fields.\n2. Add defaults for pin and unread state.\n3. Check the load and save round trip.') + '\n\n',
-        '## Code summary\n' + (profile?.summary || 'The session loader fills in missing flags before restoring saved values.') + '\n\n',
-        '```js\nconst restoreSession = saved => ({\n  pinned: false,\n  unread: false,\n  ...saved,\n});\n```',
+        ...(planning ? [] : [
+          '## Code summary\n' + (profile?.summary || 'The session loader fills in missing flags before restoring saved values.') + '\n\n',
+          '```js\nconst restoreSession = saved => ({\n  pinned: false,\n  unread: false,\n  ...saved,\n});\n```',
+        ]),
       ]) {
         await wait(110);
         text += chunk;

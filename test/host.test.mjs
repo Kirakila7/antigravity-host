@@ -468,28 +468,29 @@ test('artifact extraction and coloring treat fenced markdown, draft code and fil
   assert.ok(html.includes('&lt;img&gt;'));
 });
 
+async function listenEvents(host) {
+  const controller = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${host.port}/api/events`, { signal: controller.signal });
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  async function next() {
+    while (!buffer.includes('\n\n')) {
+      const part = await reader.read();
+      if (part.done) throw new Error('SSE ended unexpectedly');
+      buffer += part.value;
+    }
+    const at = buffer.indexOf('\n\n');
+    const [event, data] = buffer.slice(0, at).split('\n');
+    buffer = buffer.slice(at + 2);
+    return { event: event.slice(7), data: JSON.parse(data.slice(6)) };
+  }
+  return { next, close: () => controller.abort() };
+}
+
 test('SSE notifies an open parent when a child settles and supplies the latest cards on reconnect', async t => {
   const { host, request } = await fixture(t);
   const parent = host.store.createSession();
-  async function listen() {
-    const controller = new AbortController();
-    const res = await fetch(`http://127.0.0.1:${host.port}/api/events`, { signal: controller.signal });
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = '';
-    async function next() {
-      while (!buffer.includes('\n\n')) {
-        const part = await reader.read();
-        if (part.done) throw new Error('SSE ended unexpectedly');
-        buffer += part.value;
-      }
-      const at = buffer.indexOf('\n\n');
-      const [event, data] = buffer.slice(0, at).split('\n');
-      buffer = buffer.slice(at + 2);
-      return { event: event.slice(7), data: JSON.parse(data.slice(6)) };
-    }
-    return { next, close: () => controller.abort() };
-  }
-  const events = await listen();
+  const events = await listenEvents(host);
   try {
     assert.equal((await events.next()).event, 'ready');
     assert.equal((await events.next()).data.sessions[0].id, parent.id);
@@ -506,7 +507,7 @@ test('SSE notifies an open parent when a child settles and supplies the latest c
       assert.equal(found.childId, child.id);
     } finally { clearTimeout(timeout); }
   } finally { events.close(); }
-  const reconnected = await listen();
+  const reconnected = await listenEvents(host);
   try {
     await reconnected.next();
     const { event, data } = await reconnected.next();
@@ -907,4 +908,403 @@ test('D-one dispatch from an isolated Changes workspace keeps task execution on 
   assert.notEqual(task.workspace, parent.workspace);
   assert.equal(repoGit(task.workspace, 'branch', '--show-current'), task.worktree.branch);
   await waitFor(() => host.store.getSession(task.id).doneSync === 'synced');
+});
+
+async function recordingHost(t) {
+  const f = await fixture(t, { demo: false });
+  const bin = path.join(f.tmp, 'bin'), log = path.join(f.tmp, 'invocations.jsonl');
+  fs.mkdirSync(bin);
+  const script = [
+    '#!/usr/bin/env node',
+    "if (['plugin', 'mcp'].includes(process.argv[2])) process.exit(0);",
+    "const harness = require('node:path').basename(process.argv[1]), args = process.argv.slice(2);",
+    "const prompt = harness === 'claude' ? args[args.indexOf('-p') + 1] : args.at(-1);",
+    "const flag = { agy: '--mode', codex: '--sandbox', claude: '--permission-mode' }[harness];",
+    "const mode = args.includes(flag) ? args[args.indexOf(flag) + 1] : 'default';",
+    "require('node:fs').appendFileSync(" + JSON.stringify(log) + ", JSON.stringify({ args, mode, prompt, cwd: process.cwd() }) + '\\n');",
+    "const response = prompt === 'empty' ? '  ' : mode === 'plan' ? '1. Read the source.\\n2. Verify the finished change.' : 'Execution finished.';",
+    "const result = harness === 'claude' ? { type: 'result', result: response } : harness === 'codex' ?",
+    "  { type: 'item.completed', item: { type: 'agent_message', text: response } } :",
+    "  { event: 'result', result: { status: prompt === 'fail' ? 'ERROR' : 'SUCCESS', response, conversation_id: 'fixture-conversation' } };",
+    "setTimeout(() => console.log(JSON.stringify(result)), 80);",
+  ].join('\n');
+  for (const cli of ['agy', 'claude', 'codex']) fs.writeFileSync(path.join(bin, cli), script, { mode: 0o755 });
+  const original = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + original;
+  t.after(() => { process.env.PATH = original; });
+  return { ...f, calls: () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)) : [] };
+}
+
+async function untilEvent(stream, predicate) {
+  const timeout = setTimeout(stream.close, 6000);
+  try {
+    for (;;) {
+      const { event, data } = await stream.next();
+      if (predicate(event, data)) return data;
+    }
+  } finally { clearTimeout(timeout); }
+}
+
+for (const mode of ['auto', 'accept-edits']) {
+  test('plan approval broadcasts to two clients and executes the exact plan once in ' + mode, async t => {
+    const { host, workspace, dataDir, request, calls } = await recordingHost(t);
+    const s = host.store.createSession({ mode: 'plan' });
+    fs.writeFileSync(path.join(workspace, 'brief.md'), 'Original acceptance criteria.');
+    const route = '/api/sessions/' + s.id;
+    const streams = await Promise.all([listenEvents(host), listenEvents(host)]);
+    t.after(() => streams.forEach(stream => stream.close()));
+    const run = await request(route + '/prompt', 'POST', { prompt: 'Outline @brief.md' });
+    assert.equal(run.status, 200);
+    const id = run.body.assistantMsg.id;
+    // A control on the other client can change the *next* mode during streaming.
+    await request(route, 'PATCH', { mode: 'auto' });
+    for (const stream of streams) {
+      const { session } = await untilEvent(stream, (event, data) => event === 'session_done' && data.session.id === s.id);
+      assert.deepEqual(session.messages.at(-1).approval, { status: 'pending', targetMode: 'auto', planMessageId: id });
+    }
+    assert.equal(new HostStore(dataDir).getSession(s.id).messages.at(-1).approval.status, 'pending');
+    assert.deepEqual(calls().map(c => c.mode), ['plan']);
+    fs.writeFileSync(path.join(workspace, 'brief.md'), 'Different draft.');
+    const approve = { messageId: id, decision: 'approve', note: 'Include a regression check.', ...(mode === 'auto' ? {} : { mode }) };
+    const pair = await Promise.all([request(route + '/approve', 'POST', approve), request(route + '/approve', 'POST', approve)]);
+    assert.deepEqual(pair.map(r => r.status).sort(), [200, 409]);
+    for (const stream of streams) {
+      const { session } = await untilEvent(stream, (event, data) => event === 'session_updated' && data.session.messages[1]?.approval?.status === 'approved');
+      assert.equal(session.messages[1].approval.targetMode, mode);
+      assert.equal(session.messages.at(-1).status, 'running');
+    }
+    await waitFor(() => s.status === 'idle');
+    const [planCall, execution] = calls();
+    assert.equal(calls().length, 2);
+    assert.equal(execution.mode, mode);
+    assert.ok(execution.args.includes('fixture-conversation'));
+    assert.ok(execution.prompt.includes(s.messages[1].content));
+    assert.ok(execution.prompt.includes(approve.note));
+    assert.ok(planCall.prompt.includes('Original acceptance criteria.'));
+    assert.ok(execution.prompt.includes('Original acceptance criteria.'));
+    assert.ok(!execution.prompt.includes('Different draft.'));
+    const saved = new HostStore(dataDir).getSession(s.id);
+    assert.equal(saved.messages.length, 4);
+    assert.equal(saved.messages[1].approval.note, approve.note);
+    assert.equal(saved.messages.at(-1).approval, undefined);
+    assert.equal((await request(route + '/approve', 'POST', { messageId: id, decision: 'reject' })).status, 409);
+  });
+}
+
+test('approval validates the session and decision, rejects once, and restores that decision on reconnect', async t => {
+  const { host, dataDir, request, calls } = await recordingHost(t);
+  const s = host.store.createSession({ mode: 'plan' }), route = '/api/sessions/' + s.id;
+  const run = (await request(route + '/prompt', 'POST', { prompt: 'Draft a plan.' })).body;
+  const messageId = run.assistantMsg.id;
+  await waitFor(() => s.status === 'idle');
+  for (const fields of [{ decision: 'maybe' }, { mode: 'plan' }, { messageId: run.userMsg.id }, { messageId: 'missing' }, { note: {} }, { note: 'x'.repeat(2001) }]) {
+    assert.equal((await request(route + '/approve', 'POST', { messageId, decision: 'approve', ...fields })).status, 400);
+  }
+  const other = host.store.createSession();
+  assert.equal((await request('/api/sessions/' + other.id + '/approve', 'POST', { messageId, decision: 'approve' })).status, 400);
+  assert.equal((await request('/api/sessions/missing/approve', 'POST', { messageId, decision: 'approve' })).status, 404);
+  const stream = await listenEvents(host);
+  t.after(stream.close);
+  const reject = { messageId, decision: 'reject', note: 'Scope has changed.' };
+  assert.equal((await request(route + '/approve', 'POST', reject)).status, 200);
+  const update = await untilEvent(stream, (event, data) => event === 'session_updated' && data.session.id === s.id);
+  assert.equal(update.session.messages.at(-1).approval.status, 'rejected');
+  assert.equal((await request(route + '/approve', 'POST', reject)).status, 409);
+  assert.equal((await request(route + '/prompt', 'POST', { prompt: 'Revise this plan: focus on tests', revisePlanMessageId: messageId })).status, 409);
+  const reconnected = await listenEvents(host);
+  t.after(reconnected.close);
+  const snapshot = await untilEvent(reconnected, event => event === 'snapshot');
+  assert.deepEqual(snapshot.sessions.find(session => session.id === s.id).messages, new HostStore(dataDir).getSession(s.id).messages);
+  assert.equal(s.messages.length, 2);
+  assert.equal(calls().length, 1);
+});
+
+test('revising targets the selected plan, busy approvals conflict, and empty, failed and stopped turns never open gates', async t => {
+  const { host, workspace, request, calls } = await recordingHost(t);
+  const s = host.store.createSession({ mode: 'plan' }), route = '/api/sessions/' + s.id;
+  const send = (prompt, extra = {}) => request(route + '/prompt', 'POST', { prompt, ...extra });
+  fs.writeFileSync(path.join(workspace, 'brief.txt'), 'Retained plan criteria.');
+  const plan = (await send('First plan @brief.txt')).body.assistantMsg;
+  await waitFor(() => s.status === 'idle');
+  const empty = (await send('empty')).body.assistantMsg;
+  const busy = await request(route + '/approve', 'POST', { messageId: plan.id, decision: 'approve' });
+  assert.equal(busy.status, 409);
+  await waitFor(() => s.status === 'idle');
+  assert.equal(s.messages.find(m => m.id === empty.id).approval, undefined);
+  await send('fail');
+  await waitFor(() => s.status === 'error');
+  assert.equal(s.messages.at(-1).approval, undefined);
+  await send('stop');
+  await request(route + '/stop', 'POST');
+  assert.equal(s.messages.at(-1).status, 'stopped');
+  assert.equal(s.messages.at(-1).approval, undefined);
+  const revise = await send('Revise this plan: split verification into two steps.', { revisePlanMessageId: plan.id, mode: 'auto' });
+  assert.equal(revise.status, 200);
+  await waitFor(() => s.status === 'idle');
+  assert.equal(s.messages[1].approval.reason, 'revision');
+  assert.equal(s.messages.at(-1).approval.status, 'pending');
+  assert.equal(calls().at(-1).mode, 'plan');
+  assert.ok(calls().at(-1).prompt.includes(s.messages[1].content));
+  assert.ok(calls().at(-1).prompt.includes('Retained plan criteria.'));
+});
+
+test('Files lists and searches nested text files, counts complete lines, and safely truncates multibyte previews', async t => {
+  const { workspace, request } = await fixture(t);
+  const write = (file, value) => {
+    const target = path.join(workspace, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, value);
+  };
+  const code = 'a'.repeat(65535) + '猫\r\nlast\n';
+  write('src/hello world.js', code);
+  write('README', 'no trailing newline');
+  write('empty', '');
+  for (const name of ['.git/config', 'dist/output.js', 'nested/node_modules/library/a.js', '.DS_Store', 'image.png']) write(name, 'skip');
+  write('blob', Buffer.concat([Buffer.alloc(65536, 65), Buffer.from([0])]));
+  write('encoding.txt', Buffer.from([0xff, 0xfe]));
+  write('control.txt', Buffer.from([65, 1, 66]));
+  write('large.txt', ('a'.repeat(65535) + '\r\n').repeat(17));
+  const files = (await request('/api/files?' + new URLSearchParams({ workspace }))).body;
+  assert.deepEqual(files.files.sort(), ['README', 'empty', 'large.txt', 'src/hello world.js']);
+  assert.equal(files.truncated, false);
+  assert.deepEqual((await request('/api/files?q=HLWJS')).body.files, ['src/hello world.js']);
+  const read = file => request('/api/file?' + new URLSearchParams({ workspace, path: file }));
+  const preview = (await read('src/hello world.js')).body;
+  assert.equal(preview.lineCount, 2);
+  assert.equal(preview.size, Buffer.byteLength(code));
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.content, 'a'.repeat(65535));
+  assert.equal((await read('README')).body.lineCount, 1);
+  assert.equal((await read('empty')).body.lineCount, 0);
+  const large = (await read('large.txt')).body;
+  assert.equal(large.lineCount, 17);
+  assert.equal(large.content.length, 65536);
+  assert.equal(large.truncated, true);
+  for (const name of ['blob', 'encoding.txt', 'control.txt', 'image.png', 'dist/output.js']) assert.equal((await read(name)).status, 400, name);
+});
+
+test('Files enforces bounded breadth and depth while a filtered query can find a later match', async t => {
+  const { workspace, request } = await fixture(t);
+  const deep = path.join(workspace, ...Array(10).fill('nested'));
+  fs.mkdirSync(deep, { recursive: true });
+  fs.writeFileSync(path.join(deep, 'deep-only.txt'), 'deep');
+  for (let i = 0; i < 410; i++) fs.writeFileSync(path.join(workspace, 'entry-' + i + '.txt'), String(i));
+  const page = (await request('/api/files')).body;
+  assert.equal(page.truncated, true);
+  assert.equal(page.files.length, 400);
+  assert.ok(!page.files.some(f => f.includes('deep-only')));
+  assert.deepEqual((await request('/api/files?q=entry-409.txt')).body.files, ['entry-409.txt']);
+  assert.deepEqual((await request('/api/files?q=deep-only')).body.files, []);
+});
+
+test('Files rejects traversal, unregistered or retargeted roots, and symlinks outside the workspace or into excluded directories', async t => {
+  const { workspace, tmp, request } = await fixture(t);
+  const sibling = path.join(tmp, 'nebula workspace sibling');
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, 'outside.txt'), 'outside fixture value');
+  fs.writeFileSync(path.join(workspace, 'inside.txt'), 'inside fixture value');
+  fs.mkdirSync(path.join(workspace, '.git'));
+  fs.writeFileSync(path.join(workspace, '.git', 'config'), 'excluded');
+  fs.symlinkSync(sibling, path.join(workspace, 'link-dir'), 'dir');
+  fs.symlinkSync(path.join(sibling, 'outside.txt'), path.join(workspace, 'link-file'));
+  fs.symlinkSync('.git', path.join(workspace, 'git-alias'), 'dir');
+  fs.symlinkSync('inside.txt', path.join(workspace, 'safe-link'));
+  const read = (workspace, file) => request('/api/file?' + new URLSearchParams({ workspace, path: file }));
+  for (const file of ['../nebula workspace sibling/outside.txt', 'a/../inside.txt', '..\\x', 'C:\\outside.txt',
+    path.join(workspace, 'inside.txt'), '.', '', '.git/config', 'git-alias/config', 'link-file', 'link-dir/outside.txt', 'inside.txt\0']) {
+    const res = await read(workspace, file);
+    assert.equal(res.status, 400, file);
+    assert.ok(!JSON.stringify(res.body).includes('outside fixture value'));
+  }
+  assert.equal((await read(workspace, 'safe-link')).body.content, 'inside fixture value');
+  assert.deepEqual((await request('/api/files')).body.files.sort(), ['inside.txt', 'safe-link']);
+  for (const ws of [sibling, workspace + '/../nebula workspace', '.']) {
+    assert.equal((await read(ws, 'outside.txt')).status, 400);
+    assert.equal((await request('/api/files?' + new URLSearchParams({ workspace: ws }))).status, 400);
+  }
+  const alias = path.join(tmp, 'registered-alias');
+  fs.symlinkSync(workspace, alias, 'dir');
+  assert.equal((await request('/api/workspaces', 'POST', { path: alias })).status, 200);
+  assert.equal((await read(alias, 'inside.txt')).status, 200);
+  fs.unlinkSync(alias);
+  fs.symlinkSync(sibling, alias, 'dir');
+  assert.equal((await read(alias, 'outside.txt')).status, 400);
+});
+
+test('Files can inspect a managed worktree without a session, and refuses unowned or recycled checkouts', async t => {
+  const { workspace, request } = await fixture(t);
+  initRepo(workspace);
+  const tree = (await request('/api/worktrees', 'POST', { workspace, slug: 'files' })).body.worktree;
+  const query = ws => '?' + new URLSearchParams({ workspace: ws, path: 'source.txt' });
+  fs.writeFileSync(path.join(tree.path, 'source.txt'), 'worktree copy');
+  assert.deepEqual((await request('/api/files' + query(tree.path))).body.files, ['source.txt']);
+  assert.equal((await request('/api/file' + query(tree.path))).body.content, 'worktree copy');
+  assert.equal((await request('/api/file' + query(workspace))).body.content, 'baseline\n');
+  repoGit(tree.path, 'restore', 'source.txt');
+  repoGit(workspace, 'worktree', 'remove', tree.path);
+  repoGit(workspace, 'worktree', 'add', '-q', '--detach', tree.path);
+  assert.equal((await request('/api/file' + query(tree.path))).status, 400);
+  assert.equal((await request('/api/files' + query(tree.path))).status, 400);
+});
+
+test('typed and selected @files become bounded harness context and retain the selected bytes in forks and exports', async t => {
+  const { workspace, host, request, calls } = await recordingHost(t);
+  fs.mkdirSync(path.join(workspace, 'src'));
+  const file = 'src/plan draft.md', excerpt = '猫'.repeat(2000) + 'END_OF_FILE';
+  fs.writeFileSync(path.join(workspace, file), excerpt);
+  fs.writeFileSync(path.join(workspace, 'Makefile'), 'test:\n\techo fixture\n');
+  const s = host.store.createSession(), route = '/api/sessions/' + s.id;
+  const prompt = 'Review @"src/plan draft.md" and @Makefile. Ask @teammate or dev@example.com.';
+  const sent = await request(route + '/prompt', 'POST', { prompt, attachments: [file] });
+  assert.equal(sent.status, 200);
+  await waitFor(() => s.status === 'idle');
+  const user = s.messages[0];
+  assert.equal(user.content, prompt);
+  assert.deepEqual(user.attachments.map(f => f.path), [file, 'Makefile']);
+  const clipped = user.attachments[0];
+  assert.ok(clipped.truncated && excerpt.startsWith(clipped.content) && Buffer.byteLength(clipped.content) <= 4096);
+  const [call] = calls();
+  assert.ok(call.prompt.includes(clipped.content) && call.prompt.includes('echo fixture'));
+  assert.equal(call.prompt.split(clipped.content).length, 2);
+  assert.ok(!call.prompt.includes('END_OF_FILE'));
+  const fork = (await request(route + '/fork', 'POST', { upToMessageId: user.id })).body.session;
+  assert.deepEqual(fork.messages[0].attachments, user.attachments);
+  assert.deepEqual((await request(route + '/export?format=json')).body.messages[0].attachments, user.attachments);
+  fs.unlinkSync(path.join(workspace, file));
+  await request('/api/sessions/' + fork.id + '/prompt', 'POST', { prompt: 'Continue from the attached draft.' });
+  await waitFor(() => host.store.getSession(fork.id).status === 'idle');
+  assert.ok(calls().at(-1).prompt.includes(clipped.content));
+});
+
+test('invalid attachments fail before starting a run, changing its mode or creating isolated delegates', async t => {
+  const { workspace, host, request, calls } = await recordingHost(t);
+  initRepo(workspace);
+  fs.writeFileSync(path.join(workspace, 'data.bin'), Buffer.from([0]));
+  const s = host.store.createSession(), route = '/api/sessions/' + s.id;
+  for (const fields of [
+    { attachments: 'source.txt' }, { attachments: [null] }, { attachments: Array(7).fill('source.txt') },
+    { prompt: 'Review @../outside.txt' }, { attachments: ['source.txt', 'missing.md'] },
+    { prompt: '#agy Review @data.bin', isolatedWorktree: true },
+  ]) {
+    assert.equal((await request(route + '/prompt', 'POST', { prompt: 'Review the file', mode: 'plan', ...fields })).status, 400);
+  }
+  assert.equal(s.mode, 'auto');
+  assert.equal(calls().length, 0);
+  assert.equal(s.messages.length, 0);
+  assert.equal((await request('/api/worktrees?' + new URLSearchParams({ workspace }))).body.worktrees.length, 1);
+  fs.writeFileSync(path.join(workspace, 'source.txt'), 'explicitly attached working copy');
+  const delegated = await request(route + '/prompt', 'POST', { prompt: '#agy Inspect @source.txt', isolatedWorktree: true });
+  assert.equal(delegated.status, 200);
+  const child = host.store.getSession(delegated.body.children[0].id);
+  await waitFor(() => child.status === 'idle');
+  assert.ok(calls()[0].prompt.includes('explicitly attached working copy'));
+  assert.equal(fs.readFileSync(path.join(child.workspace, 'source.txt'), 'utf8'), 'baseline\n');
+  // On the empty canvas the picker shows the project before the first send creates a checkout.
+  fs.writeFileSync(path.join(workspace, 'working.md'), 'source-only note');
+  const isolated = (await request('/api/sessions', 'POST', { workspace, isolatedWorktree: true })).body.session;
+  const isolatedPrompt = '/api/sessions/' + isolated.id + '/prompt';
+  const first = { prompt: 'Consult @working.md', attachmentWorkspace: workspace };
+  assert.equal((await request(isolatedPrompt, 'POST', { ...first, attachmentWorkspace: child.workspace })).status, 400);
+  assert.equal((await request(isolatedPrompt, 'POST', first)).status, 200);
+  await waitFor(() => host.store.getSession(isolated.id).status === 'idle');
+  assert.equal(calls().at(-1).cwd, isolated.workspace);
+  assert.ok(calls().at(-1).prompt.includes('source-only note'));
+  assert.equal((await request(isolatedPrompt, 'POST', first)).status, 400);
+});
+
+test('recipes validate creates and edits, protect built-ins, and persist custom prompts and deletions', async t => {
+  const { request, dataDir } = await fixture(t);
+  const recipes = (await request('/api/recipes')).body.recipes;
+  assert.deepEqual(recipes.map(r => r.name), ['review', 'test', 'fix', 'plan', 'diff', 'arena']);
+  assert.ok(recipes.every(r => r.builtin && r.prompt));
+  const post = fields => request('/api/recipes', 'POST', fields);
+  for (const fields of [{}, { name: 'bad name', prompt: 'p' }, { name: 'plan', prompt: 'p' },
+    { name: '../x', prompt: 'p' }, { name: 'q', prompt: '  ' }, { name: 'q', prompt: null },
+    { name: 'q', prompt: 'x'.repeat(4001) }, { name: 'x'.repeat(33), prompt: 'p' }, { name: 'x', prompt: 'p', id: 'plan' }]) {
+    assert.equal((await post(fields)).status, 400);
+  }
+  const created = await post({ name: '/notes', prompt: 'Draft notes.\nKeep the bullet list.' });
+  assert.equal(created.status, 201);
+  const { recipe } = created.body;
+  assert.equal(recipe.name, 'notes');
+  assert.equal((await post({ name: 'notes', prompt: 'duplicate' })).status, 400);
+  assert.equal((await post({ id: recipe.id, name: 'fixed', prompt: ' ' })).status, 400);
+  assert.deepEqual(new HostStore(dataDir).listRecipes().at(-1), recipe);
+  const edit = await post({ id: recipe.id, name: 'release', prompt: 'Updated\ninstructions' });
+  assert.equal(edit.status, 200);
+  assert.deepEqual((await request('/api/recipes')).body.recipes.at(-1), edit.body.recipe);
+  assert.deepEqual(new HostStore(dataDir).listRecipes().at(-1), edit.body.recipe);
+  assert.equal((await request('/api/recipes/plan', 'DELETE')).status, 400);
+  assert.equal((await request('/api/recipes/' + recipe.id, 'DELETE')).status, 200);
+  assert.equal((await request('/api/recipes/' + recipe.id, 'DELETE')).status, 404);
+  assert.deepEqual(new HostStore(dataDir).listRecipes(), recipes);
+});
+
+test('slash commands expand custom prompts, /plan selects Plan mode and /arena launches comparison lanes', async t => {
+  const { request, host, calls } = await recordingHost(t);
+  const s = host.store.createSession(), route = '/api/sessions/' + s.id;
+  await request('/api/recipes', 'POST', { name: 'outline', prompt: 'Summarize the repository.' });
+  await request(route + '/prompt', 'POST', { prompt: '/outline use bullet points' });
+  await waitFor(() => s.status === 'idle');
+  assert.equal(calls()[0].prompt, 'Summarize the repository.\n\nuse bullet points');
+  assert.equal(s.messages[0].content, '/outline use bullet points');
+  await request(route + '/prompt', 'POST', { prompt: '/plan support offline mode', mode: 'auto' });
+  await waitFor(() => s.status === 'idle');
+  assert.equal(calls()[1].mode, 'plan');
+  assert.ok(calls()[1].prompt.endsWith('support offline mode'));
+  assert.equal(s.messages.at(-1).approval.status, 'pending');
+  const arena = host.store.createSession({ harness: 'demo' });
+  const result = await request('/api/sessions/' + arena.id + '/prompt', 'POST', { prompt: '/arena Compare approaches.' });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.arena, true);
+  assert.equal(result.body.children.length, 3);
+  assert.equal(result.body.children[0].messages[0].content, 'Compare approaches.');
+});
+
+test('a pending plan survives host restart and a failed save; retrying launches exactly one execution', async t => {
+  const { host, workspace, dataDir, request, calls } = await recordingHost(t);
+  const s = host.store.createSession({ mode: 'plan' });
+  const route = '/api/sessions/' + s.id;
+  const { assistantMsg } = (await request(route + '/prompt', 'POST', { prompt: 'Plan a migration' })).body;
+  await waitFor(() => s.status === 'idle');
+  await host.close();
+  const restarted = await createHostServer({ port: 0, workspace, dataDir, demo: false });
+  try {
+    const resumed = restarted.store.getSession(s.id), save = restarted.store.save;
+    assert.equal(resumed.messages[1].approval.status, 'pending');
+    const decide = decision => fetch('http://127.0.0.1:' + restarted.port + route + '/approve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messageId: assistantMsg.id, decision }),
+    });
+    restarted.store.save = () => { throw new Error('Snapshot unavailable'); };
+    for (const decision of ['approve', 'reject']) {
+      assert.equal((await decide(decision)).ok, false);
+      assert.equal(resumed.messages.length, 2);
+      assert.equal(resumed.status, 'idle');
+      assert.equal(resumed.mode, 'plan');
+      assert.equal(resumed.messages[1].approval.status, 'pending');
+    }
+    assert.throws(() => restarted.store.saveRecipe({ name: 'retry', prompt: 'Try once.' }), /Snapshot unavailable/);
+    assert.equal(restarted.store.listRecipes().length, 6);
+    restarted.store.save = save;
+    assert.equal((await decide('approve')).status, 200);
+    await waitFor(() => resumed.status === 'idle');
+    assert.deepEqual(calls().map(c => c.mode), ['plan', 'auto']);
+    assert.equal(new HostStore(dataDir).getSession(s.id).messages[1].approval.status, 'approved');
+  } finally { await restarted.close(); }
+});
+
+test('Claude and Codex use their planning and edit flags and receive the approved text without native conversation memory', async t => {
+  const { host, request, calls } = await recordingHost(t);
+  for (const [harness, planning, editing] of [['claude', 'plan', 'acceptEdits'], ['codex', 'read-only', 'workspace-write']]) {
+    const s = host.store.createSession({ harness, mode: 'plan' }), route = '/api/sessions/' + s.id;
+    await request(route + '/prompt', 'POST', { prompt: 'Design this change.' });
+    await waitFor(() => s.status === 'idle');
+    const plan = s.messages.at(-1);
+    assert.equal(plan.approval.status, 'pending');
+    assert.equal(calls().at(-1).mode, planning);
+    await request(route + '/approve', 'POST', { messageId: plan.id, mode: 'accept-edits', decision: 'approve' });
+    await waitFor(() => s.status === 'idle');
+    assert.equal(calls().at(-1).mode, editing);
+    assert.ok(calls().at(-1).prompt.includes(plan.content));
+  }
 });

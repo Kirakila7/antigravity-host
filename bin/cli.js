@@ -20,7 +20,7 @@ function parseArgs(argv) {
 const opts = parseArgs(process.argv.slice(2));
 
 if (opts.help) {
-  console.log(`AntigravityHost v0.3.0 — Local Multi-Agent Host for Google Antigravity (agy)
+  console.log(`AntigravityHost v0.4.0 — Local Multi-Agent Host for Google Antigravity (agy)
 
 Usage:
   antigravity-host [options]
@@ -45,7 +45,7 @@ const instance = await createHostServer({
 });
 
 const localUrl = `http://127.0.0.1:${instance.port}/`;
-console.log(`\n  ✦ AntigravityHost v0.3.0 is live${opts.demo ? ' (DEMO MODE)' : ''}`);
+console.log(`\n  ✦ AntigravityHost v0.4.0 is live${opts.demo ? ' (DEMO MODE)' : ''}`);
 console.log(`  ├─ Desktop:   ${localUrl}`);
 if (opts.lan) {
   const ips = getLanAddresses();

@@ -185,7 +185,7 @@ select option { color: var(--text); background: var(--panel); }
 .send-btn.stop { color: var(--bad); background: var(--raised); }
 .composer-hint { display: flex; justify-content: space-between; gap: 8px; margin: 6px 3px 0; font-size: 10px; color: var(--dim); }
 .composer-hint b { margin: 0 3px; }
-.tabs { display: grid; grid-template-columns: repeat(4, auto); gap: 1px; border-bottom: 1px solid var(--line); margin: 0 0 8px; }
+.tabs { display: grid; grid-auto-flow: column; grid-auto-columns: auto; gap: 1px; border-bottom: 1px solid var(--line); margin: 0 0 8px; }
 .tabs button { position: relative; font-size: 11px; padding: 7px 2px 10px; color: var(--muted); border-radius: 4px 4px 0 0; }
 .tabs button[aria-selected="true"] { color: var(--accent); }
 .tabs button[aria-selected="true"]::after { content: ""; position: absolute; bottom: -1px; height: 2px; left: 5px; right: 5px; background: var(--accent); }
@@ -425,4 +425,59 @@ dialog::backdrop, #drawerScrim { background: #0b0b1392; backdrop-filter: blur(3p
   #arenaGrid { grid-template-columns: minmax(0,1fr); padding: 9px; gap: 10px; }
   .turn-foot button { min-height: 28px; }
   .adopt-btn { min-height: 40px; }
+}
+
+#bellBtn[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }
+.approval-card { width: fit-content; max-width: 100%; margin-top: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); }
+.approval-card h3 { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.approval-card p { margin-top: 6px; white-space: pre-wrap; }
+.approval-card.approved h3 { color: var(--ok); }
+.approval-card.pending { padding: 12px; border-color: color-mix(in srgb,var(--accent) 40%,var(--line)); background: var(--panel); }
+.approval-card.pending h3 { color: var(--text); }
+.approval-card.pending h3 .ico { color: var(--accent); }
+.approval-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 7px; margin-top: 11px; }
+.approval-actions button { font-size: 12px; min-height: 32px; }
+.approval-actions button:nth-child(n+3) { color: var(--muted); }
+.attached-files:not(:empty) { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.attached-files > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 2px 6px; border-radius: 5px; color: var(--accent); background: var(--accent-bg); font-size: 11px; }
+.attached-files .ico { width: 12px; }
+.suggest-menu { bottom: calc(100% + 6px); left: 0; width: min(390px,100%); max-height: 38dvh; overflow-y: auto; overscroll-behavior: contain; }
+.suggest-heading, .suggest-status { padding: 6px 9px; font-size: 11px; color: var(--dim); }
+.suggest-menu button { text-align: left; gap: 9px; }
+.suggest-menu button[aria-selected="true"] { background: var(--accent-bg); }
+.suggest-menu button > span { display: grid; min-width: 0; }
+.suggest-menu strong { font: 12px/1.5 var(--mono); }
+.suggest-menu small { font-size: 11px; color: var(--muted); }
+.suggest-menu .ico { color: var(--accent); width: 14px; }
+#recipePrompt { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--base); resize: vertical; max-height: 35dvh; }
+#recipeError:not(:empty) { color: var(--bad); }
+#deleteRecipeBtn { margin-right: auto; color: var(--bad); }
+.file-search { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; background: var(--canvas); color: var(--dim); }
+.file-search input { min-width: 0; flex: 1; border: 0; outline: none; background: transparent; color: var(--text); font-size: 12px; }
+.file-search:focus-within { border-color: var(--accent); }
+#workspaceFiles { margin-block: 8px 2px; max-height: 33dvh; overflow: auto; scrollbar-width: thin; }
+#workspaceFiles summary, .explorer-file { display: flex; align-items: center; gap: 6px; min-height: 29px; width: 100%; text-align: left; justify-content: flex-start; padding: 4px 5px; border-radius: 5px; cursor: pointer; }
+#workspaceFiles summary { font-size: 12px; list-style: none; }
+#workspaceFiles summary::-webkit-details-marker { display: none; }
+#workspaceFiles summary:hover { background: var(--raised); }
+#workspaceFiles .ico { width: 14px; color: var(--dim); }
+#workspaceFiles summary .ico:first-child { width: 10px; }
+#workspaceFiles details[open] > summary .ico:first-child { transform: rotate(90deg); }
+.folder-children { margin-left: 8px; padding-left: 4px; border-left: 1px solid var(--soft-line); }
+.explorer-file { font: 11px/1.5 var(--mono); }
+.explorer-file[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent); }
+#fileCount, #fileMeta { color: var(--dim); font-size: 11px; }
+#filePreview { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; min-width: 0; }
+#filePreview header { display: grid; gap: 2px; margin-bottom: 8px; }
+#fileName { font: 12px var(--mono); }
+#fileCode { display: flex; overflow: auto; max-height: 36dvh; border: 1px solid var(--soft-line); border-radius: 6px; background: var(--base); scrollbar-width: thin; tab-size: 4; }
+#fileCode pre { flex: none; padding: 6px 8px; font: 11px/1.55 var(--mono); }
+#fileCode .line-numbers { position: sticky; left: 0; align-self: flex-start; text-align: right; color: var(--dim); background: var(--panel); border-right: 1px solid var(--soft-line); user-select: none; }
+.preview-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+#attachFileBtn { color: var(--accent); }
+@media (max-width: 580px) {
+  .approval-actions button { min-height: 40px; }
+  .approval-actions .primary .ico { display: none; }
+  .suggest-menu button, #workspaceFiles summary, .explorer-file { min-height: 38px; }
+  .file-search input, #recipeDialog :is(input,textarea,select) { font-size: 16px; }
 }

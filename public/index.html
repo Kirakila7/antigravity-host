@@ -30,6 +30,7 @@
     </div>
     <div class="app-actions">
       <button id="paletteBtn" class="search-button" aria-label="Search commands and conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><span>Search</span><kbd id="searchShortcut">⌘ K</kbd></button>
+      <button class="icon-btn" id="bellBtn" aria-label="Completion alerts" aria-pressed="false" title="Enable completion alerts"><svg class="ico" aria-hidden="true"><use href="/icons.svg#bell-off"/></svg></button>
       <button class="icon-btn desktop" id="themeBtn" aria-label="Toggle theme" title="Toggle theme"><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg></button>
       <button class="icon-btn desktop" id="qrBtn" aria-label="Pair a device" title="Pair a device"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg></button>
     </div>
@@ -70,7 +71,8 @@
       <div class="composer-wrap">
         <form class="composer" id="composerForm">
           <div id="hashMenu" class="popover hash-menu" aria-label="Delegate to harness" hidden></div>
-          <textarea id="promptInput" rows="2" aria-label="Message" placeholder="Ask anything, or use # to delegate…"></textarea>
+          <div id="suggestMenu" class="popover suggest-menu" role="listbox" aria-label="Composer suggestions" hidden></div>
+          <textarea id="promptInput" rows="2" aria-label="Message" aria-autocomplete="list" aria-controls="suggestMenu" placeholder="Message, @file, /recipe, or #harness…"></textarea>
           <div class="composer-tools">
             <label class="select-control harness-control" title="Conversation harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg><select id="harnessSelect" aria-label="Harness"><option value="agy">Antigravity</option></select></label>
             <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto">Auto</option><option value="accept-edits">Accept Edits</option><option value="plan">Plan</option></select></label>
@@ -90,10 +92,21 @@
       <div class="tabs" role="tablist" aria-label="Inspector tabs">
         <button role="tab" data-tab="artifacts" id="tab-artifacts" aria-controls="pane-artifacts">Artifacts</button>
         <button role="tab" data-tab="changes" id="tab-changes" aria-controls="pane-changes">Changes</button>
+        <button role="tab" data-tab="files" id="tab-files" aria-controls="pane-files">Files</button>
         <button role="tab" data-tab="ecosystem" id="tab-ecosystem" aria-controls="pane-ecosystem">Ecosystem</button>
         <button role="tab" data-tab="done" id="tab-done" aria-controls="pane-done">D-one</button>
       </div>
       <section class="pane" role="tabpanel" id="pane-artifacts" aria-labelledby="tab-artifacts" hidden></section>
+      <section class="pane" role="tabpanel" id="pane-files" aria-labelledby="tab-files" hidden>
+        <div class="section-head"><h3>Workspace files</h3><button id="refreshFilesBtn" class="icon-btn" aria-label="Refresh files"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <label class="file-search"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="fileQuery" aria-label="Search workspace files" placeholder="Find a file…" autocomplete="off"></label>
+        <div id="workspaceFiles" aria-label="Workspace file tree"></div><small id="fileCount" role="status"></small>
+        <section id="filePreview" aria-label="Code preview" hidden>
+          <header><strong id="fileName"></strong><small id="fileMeta"></small></header>
+          <div id="fileCode" tabindex="0" aria-label="File content"><pre class="line-numbers" aria-hidden="true"></pre><pre><code></code></pre></div>
+          <div class="preview-actions"><button class="secondary" id="moreFileLines" hidden>Show more lines</button><button class="secondary" id="attachFileBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg>Attach @file</button></div>
+        </section>
+      </section>
       <section class="pane" role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden>
         <div class="section-head"><h3 id="gitBranch">Changes</h3><button id="refreshGitBtn" class="icon-btn" aria-label="Refresh changes"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
         <label class="worktree-picker" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><select id="gitWorktree" aria-label="Inspect worktree"></select></label>
@@ -117,6 +130,16 @@
   </dialog>
   <dialog class="form-dialog" id="editDialog" aria-labelledby="editTitle">
     <form id="editForm"><h2 id="editTitle"></h2><label id="selectLabel" hidden>Harness<select id="editSelect"></select></label><label id="editLabel"><span></span><input id="editInput" autocomplete="off"></label><p id="editNote" hidden></p><div class="dialog-actions"><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit" id="editSubmit">Save</button></div></form>
+  </dialog>
+  <dialog class="form-dialog" id="recipeDialog" aria-labelledby="recipeTitle">
+    <form id="recipeForm">
+      <h2 id="recipeTitle">New recipe</h2>
+      <label id="recipePickerLabel" hidden>Custom recipes<select id="recipePicker"></select></label>
+      <label>Slash command<input id="recipeName" required maxlength="32" autocomplete="off" placeholder="release-notes"></label>
+      <label>Prompt<textarea id="recipePrompt" rows="5" maxlength="4000" required placeholder="Draft release notes from the changes since the last tag."></textarea></label>
+      <p id="recipeError" role="alert"></p>
+      <div class="dialog-actions"><button id="deleteRecipeBtn" type="button" class="danger" hidden>Delete</button><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit">Save recipe</button></div>
+    </form>
   </dialog>
   <dialog id="arenaDialog" aria-labelledby="arenaTitle">
     <div class="arena-head"><div class="arena-mark"><svg class="ico" aria-hidden="true"><use href="/icons.svg#studio"/></svg></div>

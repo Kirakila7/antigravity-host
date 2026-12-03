@@ -157,6 +157,28 @@ flowchart LR
 
 Supported `#` aliases: `#agy` / `#antigravity`, `#claude` / `#cc` / `#claude-code`, `#codex` / `#openai`, `#gemini`, `#grok`, `#muse`, `#dsh` / `#deepseek`, `#demo`.
 
+### Plan approval, workspace files and recipes (v0.4.0)
+
+Start with `/plan` or select **Plan** in the composer. A completed plan has an approval card in Studio, Native and the paired mobile PWA. Approve it in **Auto** or **Accept Edits** to execute that exact plan in its conversation. **Revise Plan** opens a draft for the selected plan. Sending the revision retires the previous card. **Dismiss / Reject** records the decision. Connected clients receive the decision immediately, and reconnecting restores it.
+
+AGY receives the selected `--mode`. Claude uses its planning and edit permission modes, and Codex uses its read-only and workspace-write sandboxes for those choices. Other adapters receive a planning instruction and retain their CLI permission settings.
+
+Open **Inspector → Files** to browse folders, search by partial filename, preview numbered lines, and attach a file. Typing `@` in the composer opens the same file search. A selection inserts an editable reference, such as `@src/store.js` or `@"design notes.md"`. The host captures the referenced text when you send. Each turn can carry six 4 KiB excerpts, which travel with delegated turns, approvals and transcript exports.
+
+Type `/` for **review**, **test**, **fix**, **plan**, **diff**, and **arena**. Select a command, optionally add task details, then send. **New Recipe** in the slash menu or **⌘K / Ctrl+K** opens the editor for creating, updating and deleting custom commands. Recipes are shared by clients paired with this host.
+
+The **bell** enables completion chimes on the current browser. **Enable browser notifications** in the command palette also enables system alerts for background sessions when the browser grants permission. Alerts use live session events while the app is connected. Browser notifications on mobile require a supported secure context.
+
+| Local API | Behavior |
+| --- | --- |
+| `POST /api/sessions/:id/approve` | Send `messageId`, `decision` (`approve` or `reject`), optional `mode` (`auto` or `accept-edits`) and optional `note`. A resolved gate returns HTTP 409 on another decision. |
+| `GET /api/files?workspace=…&q=…` | Returns `files` (relative paths) and `truncated`. Search uses a bounded walk of up to eight directory levels and 400 results. |
+| `GET /api/file?workspace=…&path=…` | Returns `content` (up to 64 KiB), full `lineCount`, byte `size`, `path` and `truncated`. Files must be regular UTF-8 text in a registered workspace or host-owned worktree. |
+| `POST /api/sessions/:id/prompt` | Accepts inline file mentions or an optional `attachments` array of relative paths. |
+| `GET /api/recipes` | Lists built-in and custom recipes in `recipes`. |
+| `POST /api/recipes` | Create with `{name, prompt}`. Include the existing `id` to edit a custom recipe. |
+| `DELETE /api/recipes/:id` | Deletes a custom recipe from the host. |
+
 ### Arena, worktrees and conversation history (v0.3.0)
 
 **Compare side-by-side** reopens a delegation and starts any missing arena harnesses on the original task. **Adopt & Continue Winner** copies the complete selected answer into the parent conversation and includes it in the next prompt. Each card shows the reasoning and tools its CLI reports. Token counts use four output characters per token, including reasoning. Speed averages that estimate over the elapsed run.

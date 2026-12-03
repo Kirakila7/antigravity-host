@@ -19,7 +19,8 @@ export function renderSessions({ sessions, activeId, workspaces, workspace, harn
     const foldKey = 'thread:' + s.id;
     const expanded = !folded.has(foldKey);
     const tag = view === 'native' ? baseName(s.workspace) : (harnesses[s.harness]?.short || s.harness);
-    const status = s.status === 'running' ? 'Running' : s.unread ? 'Unread' : '';
+    const status = s.status === 'running' ? 'Running' : s.messages.some(m => m.approval?.status === 'pending')
+      ? 'Awaiting approval' : s.unread ? 'Unread' : '';
     return `<div class="session-row ${activeId === s.id ? 'active' : ''} ${depth ? 'nested' : ''}" style="--depth:${Math.min(depth, 5)}">
       ${kids ? `<button class="tree-toggle" aria-label="Toggle child sessions" data-fold="${esc(foldKey)}" aria-expanded="${expanded}">${icon('chevron')}</button>` : ''}
       <button class="session-link" data-session="${esc(s.id)}" aria-current="${activeId === s.id}" title="${esc(s.title)}">
@@ -85,6 +86,22 @@ function welcome(session, workspace, demo) {
     </div></div>`;
 }
 
+function approvalCard(approval, busy) {
+  const { status, targetMode, reason, note } = approval;
+  const pending = status === 'pending';
+  const title = pending ? 'Plan ready for approval' : status === 'approved'
+    ? 'Approved · ' + (targetMode === 'accept-edits' ? 'Accept Edits' : 'Auto')
+    : reason === 'revision' ? 'Revision requested' : 'Plan rejected';
+  const disabled = busy ? 'disabled' : '';
+  return `<section class="approval-card ${esc(status)}" aria-label="Plan approval">
+    <h3>${icon(pending ? 'lock' : status === 'approved' ? 'check' : 'book')}${esc(title)}</h3>
+    ${note ? '<p>' + esc(note) + '</p>' : ''}
+    ${pending ? `<div class="approval-actions"><button data-plan-action="auto" class="primary" ${disabled}>${icon('check')}Approve &amp; Run (Auto)</button>
+      <button data-plan-action="accept-edits" class="secondary" ${disabled}>Approve (Accept Edits)</button>
+      <button data-plan-action="revise" ${disabled}>Revise Plan</button><button data-plan-action="reject">Dismiss / Reject</button></div>` : ''}
+    </section>`;
+}
+
 // Keep DOM identity during streaming so selection, reasoning disclosures and scroll survive mode switches.
 export function createTimeline(state) {
   const host = $('#messages');
@@ -148,7 +165,7 @@ export function createTimeline(state) {
           el.className = 'msg ' + (m.role === 'user' ? 'user' : 'assistant');
           el.innerHTML = `<header class="msg-head"><strong></strong><small></small></header>
             <details class="thought" hidden><summary></summary><div></div></details>
-            <div class="tool-steps"></div><div class="msg-body"></div><div class="result-list"></div>
+            <div class="tool-steps"></div><div class="msg-body"></div><div class="approval-slot"></div><div class="attached-files"></div><div class="result-list"></div>
             <footer class="turn-foot"><small class="turn-stats" title="${estimateNote}"></small>
               <span class="fork-actions"><button data-fork="${esc(m.id)}">${icon('branch')}Fork from here</button>
                 <button data-fork-harness="${esc(m.id)}" title="Fork with another harness" aria-label="Fork with another harness">${icon('down')}</button></span></footer>`;
@@ -157,6 +174,8 @@ export function createTimeline(state) {
           nodes.set(m.id, node);
           el.querySelector('strong').innerHTML = m.role === 'user' ? 'You' : badge(m.harness, state.harnesses) +
             (m.adoptedFrom ? '<span class="winner-label">Adopted winner</span>' : '');
+          if (m.attachments?.length) el.querySelector('.attached-files').innerHTML = m.attachments.map(f =>
+            `<span title="${esc(f.path)}">${icon('file')}<code class="ellipsis">@${esc(f.path)}</code></span>`).join('');
         }
         const el = node.el;
         if (node.status !== m.status) {
@@ -188,6 +207,11 @@ export function createTimeline(state) {
         }
         if (m.delegationResults) {
           el.querySelector('.result-list').innerHTML = resultCards(m.delegationResults, state.harnesses, state.sessions);
+        }
+        if (m.approval) {
+          const busy = session.status === 'running' || session.worktree?.released;
+          const card = approvalCard(m.approval, busy);
+          if (node.approval !== card) { el.querySelector('.approval-slot').innerHTML = card; node.approval = card; }
         }
         metrics(m);
       }
