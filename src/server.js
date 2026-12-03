@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { HostStore } from './store.js';
 import { createRunManager } from './runs.js';
-import { GitWorktrees, readGitDiff, resolveGitMember } from './git.js';
+import { createExecManager } from './exec.js';
+import { GitWorktrees, demoCheckout, hasCommit, readGitDiff, resolveGitMember } from './git.js';
 import { captureAttachments, listWorkspaceFiles, readWorkspaceFile } from './files.js';
 import { arenaTargets, continuationPrompt, parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
 import { exportTranscript, forkMessages, resultMessage } from './transcript.js';
@@ -15,7 +16,7 @@ import { generateQrSvg } from './qr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -80,6 +81,7 @@ export async function createHostServer({
   }
 
   const { active: activeRuns, execute: executeOnSession } = createRunManager(store, broadcast, demo);
+  const terminal = createExecManager({ demo });
   const trees = new GitWorktrees(store.dataDir);
   const preparing = new Set(), reservedTrees = new Set(), removing = new Set();
   const conflict = message => Object.assign(new Error(message), { status: 409 });
@@ -101,7 +103,7 @@ export async function createHostServer({
     }
     if (session.worktree) await trees.ownedCheckout(session.workspace, session.worktree.id);
   }
-  async function fileWorkspace(ws) {
+  async function authorizedWorkspace(ws, { registeredOnly = false } = {}) {
     if (typeof ws !== 'string' || !path.isAbsolute(ws) || ws.split(/[/\\]/).includes('..')) throw new Error('Unknown workspace.');
     const managed = await trees.root();
     if (ws.startsWith(managed + path.sep)) {
@@ -109,7 +111,7 @@ export async function createHostServer({
       await trees.ownedCheckout(ws);
       return ws;
     }
-    if (!store.state.workspaces.includes(ws) && !store.state.sessions.some(s => (s.projectWorkspace || s.workspace) === ws)) {
+    if (!store.state.workspaces.includes(ws) && (registeredOnly || !store.state.sessions.some(s => (s.projectWorkspace || s.workspace) === ws))) {
       throw new Error('Unknown workspace.');
     }
     const real = await fs.promises.realpath(ws);
@@ -218,7 +220,8 @@ export async function createHostServer({
 
   function authOk(req, urlObj) {
     // Local loopback browser requests are trusted; LAN / remote clients MUST provide the pairing token.
-    if (isLoopback(req.socket.remoteAddress)) return true;
+    // Browser-origin trust requires a loopback Host as well as a local socket.
+    if (isLoopback(req.socket.remoteAddress) && ['localhost', '127.0.0.1', '[::1]'].includes(urlObj.hostname)) return true;
     const expected = store.state.token;
     const auth = req.headers.authorization || '';
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -243,6 +246,40 @@ export async function createHostServer({
     // Protect all API routes for non-loopback clients
     if (pathname.startsWith('/api/') && !authOk(req, urlObj)) {
       return sendJson(res, 401, { error: 'Unauthorized: missing or invalid AntigravityHost pairing token.' });
+    }
+
+    const execStop = pathname.match(/^\/api\/exec\/([^/]+)\/stop$/);
+    if (req.method === 'POST' && (pathname === '/api/exec' || execStop)) {
+      if ((req.headers.origin && req.headers.origin !== urlObj.origin) || req.headers['sec-fetch-site'] === 'cross-site') {
+        return sendJson(res, 403, { error: 'Terminal requests must come from this host.' });
+      }
+      if (execStop) {
+        const ok = terminal.stop(execStop[1]);
+        return sendJson(res, ok ? 200 : 404, ok ? { ok } : { error: 'Command is no longer running.' });
+      }
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+        return sendJson(res, 415, { error: 'Expected application/json.' });
+      }
+      try {
+        const { workspace, command } = await readBody(req);
+        const cwd = await authorizedWorkspace(workspace, { registeredOnly: true });
+        if (removing.has(cwd)) throw new Error('Worktree is unavailable.');
+        if (res.destroyed) return;
+        // Fetch clients can subscribe atomically with their POST. JSON clients
+        // can instead subscribe to the shared event stream before starting.
+        if (req.headers.accept?.includes('text/event-stream')) {
+          const id = terminal.start(cwd, command, (event, data) => {
+            if (res.destroyed) return;
+            if (!res.headersSent) res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' });
+            res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            if (event === 'exec_done') res.end();
+          });
+          res.once('close', () => terminal.stop(id));
+          return;
+        }
+        const id = terminal.start(cwd, command, broadcast);
+        return sendJson(res, 202, { id });
+      } catch (err) { return sendJson(res, err.status || 400, { error: err.message }); }
     }
 
     // SSE stream
@@ -295,12 +332,23 @@ export async function createHostServer({
       });
     }
 
+    if (demo && req.method === 'POST' && pathname === '/api/demo/workspace') {
+      try {
+        const { workspace, example } = await readBody(req);
+        const cwd = await authorizedWorkspace(workspace);
+        if (!['review', 'worktrees'].includes(example)) throw new Error('Unknown showcase.');
+        const ready = example === 'review' ? await readWorkspaceFile(cwd, 'README.md').then(() => true, () => false) : await hasCommit(cwd);
+        const project = ready ? workspace : await demoCheckout(store.dataDir);
+        return sendJson(res, 200, { workspace: project });
+      } catch (err) { return sendJson(res, 400, { error: err.message }); }
+    }
+
     if (req.method === 'GET' && ['/api/files', '/api/file'].includes(pathname)) {
       const disconnected = new AbortController();
       res.once('close', () => disconnected.abort());
       try {
         const query = urlObj.searchParams;
-        const root = await fileWorkspace(query.get('workspace') ?? store.state.activeWorkspace);
+        const root = await authorizedWorkspace(query.get('workspace') ?? store.state.activeWorkspace);
         return sendJson(res, 200, pathname === '/api/files'
           ? await listWorkspaceFiles(root, query.get('q') || '', disconnected.signal)
           : await readWorkspaceFile(root, query.get('path'), disconnected.signal));
@@ -351,7 +399,7 @@ export async function createHostServer({
         const { path: target } = await readBody(req);
         if (typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('An absolute worktree path is required.');
         const bound = store.state.sessions.filter(s => usesCheckout(s, target));
-        if (removing.has(target) || reservedTrees.has(target) || bound.some(s => activeRuns.has(s.id) || preparing.has(s.id))) throw conflict('This worktree is in use.');
+        if (removing.has(target) || reservedTrees.has(target) || terminal.uses(target) || bound.some(s => activeRuns.has(s.id) || preparing.has(s.id))) throw conflict('This worktree is in use.');
         removing.add(target);
         try {
           await trees.cleanup(target);
@@ -444,7 +492,7 @@ export async function createHostServer({
         if (fileRoot !== session.workspace && !(session.worktree && !session.messages.length && fileRoot === session.projectWorkspace)) {
           throw new Error('Attachments must come from this conversation’s workspace.');
         }
-        const attachments = await captureAttachments(() => fileWorkspace(fileRoot), text, body.attachments, revision?.request.attachments);
+        const attachments = await captureAttachments(() => authorizedWorkspace(fileRoot), text, body.attachments, revision?.request.attachments, body.snippets);
         const expandedPrompt = text !== input ? text : undefined;
 
         const patch = {};
@@ -699,7 +747,7 @@ export async function createHostServer({
       activeRuns.clear();
       for (const client of sseClients) { try { client.end(); } catch {} }
       sseClients.clear();
-      return new Promise(resolve => server.close(() => resolve()));
+      return Promise.all([terminal.close(), new Promise(resolve => server.close(resolve))]);
     },
   };
 }

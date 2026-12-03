@@ -1,4 +1,5 @@
-import { $, esc, icon, seconds, baseName, badge } from './ui.js';
+import { getLanguage, tr } from './i18n.js';
+import { $, esc, icon, seconds, baseName, badge, sessionTitle } from './ui.js';
 import { renderMarkdown } from './markdown.js';
 import { activity, estimateNote, statsText } from './telemetry.js';
 
@@ -19,14 +20,14 @@ export function renderSessions({ sessions, activeId, workspaces, workspace, harn
     const foldKey = 'thread:' + s.id;
     const expanded = !folded.has(foldKey);
     const tag = view === 'native' ? baseName(s.workspace) : (harnesses[s.harness]?.short || s.harness);
-    const status = s.status === 'running' ? 'Running' : s.messages.some(m => m.approval?.status === 'pending')
-      ? 'Awaiting approval' : s.unread ? 'Unread' : '';
+    const status = s.status === 'running' ? tr('Running') : s.messages.some(m => m.approval?.status === 'pending')
+      ? tr('Awaiting approval') : s.unread ? tr('Unread') : '';
     return `<div class="session-row ${activeId === s.id ? 'active' : ''} ${depth ? 'nested' : ''}" style="--depth:${Math.min(depth, 5)}">
-      ${kids ? `<button class="tree-toggle" aria-label="Toggle child sessions" data-fold="${esc(foldKey)}" aria-expanded="${expanded}">${icon('chevron')}</button>` : ''}
-      <button class="session-link" data-session="${esc(s.id)}" aria-current="${activeId === s.id}" title="${esc(s.title)}">
-        ${icon(depth || s.parentId ? 'branch' : 'thread')}<span class="session-info"><span class="ellipsis">${esc(s.title)}</span><small>${esc(tag)}${status ? ' · ' + status : ''}</small></span>
+      ${kids ? `<button class="tree-toggle" aria-label="${tr('Toggle child sessions')}" data-fold="${esc(foldKey)}" aria-expanded="${expanded}">${icon('chevron')}</button>` : ''}
+      <button class="session-link" data-session="${esc(s.id)}" aria-current="${activeId === s.id}" title="${esc(sessionTitle(s))}">
+        ${icon(depth || s.parentId ? 'branch' : 'thread')}<span class="session-info"><span class="ellipsis">${esc(sessionTitle(s))}</span><small>${esc(tag)}${status ? ' · ' + status : ''}</small></span>
         ${status ? `<i class="indicator ${s.status === 'running' ? 'running' : 'unread'}" aria-label="${status}"></i>` : ''}</button>
-      <button class="row-pin ${s.pinned ? 'is-pinned' : ''}" data-pin="${esc(s.id)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${esc(s.title)}" aria-pressed="${s.pinned}">${icon('pin')}</button>
+      <button class="row-pin ${s.pinned ? 'is-pinned' : ''}" data-pin="${esc(s.id)}" aria-label="${s.pinned ? tr('Unpin') : tr('Pin')} ${esc(sessionTitle(s))}" aria-pressed="${s.pinned}">${icon('pin')}</button>
       </div>` + (kids && expanded ? children.get(s.id).map(c => row(c, depth + 1, true)).join('') : '');
   }
   function group(key, label, entries, glyph, tree = false, empty = '') {
@@ -38,16 +39,16 @@ export function renderSessions({ sessions, activeId, workspaces, workspace, harn
     const running = ordered.filter(s => s.status === 'running');
     const pinned = ordered.filter(s => s.pinned && s.status !== 'running');
     const recent = ordered.filter(s => !s.pinned && s.status !== 'running');
-    if (running.length) html += group('running', 'Running', running, 'activity');
-    if (pinned.length) html += group('pinned', 'Pinned', pinned, 'pin');
-    html += group('recent', 'Recent', recent, '', false, 'No recent conversations');
+    if (running.length) html += group('running', tr('Running'), running, 'activity');
+    if (pinned.length) html += group('pinned', tr('Pinned'), pinned, 'pin');
+    html += group('recent', tr('Recent'), recent, '', false, tr('No recent conversations'));
   } else {
     const pinned = ordered.filter(s => s.pinned);
-    if (pinned.length) html += group('pinned', 'Pinned', pinned, 'pin');
+    if (pinned.length) html += group('pinned', tr('Pinned'), pinned, 'pin');
     const ids = new Set(ordered.map(s => s.id));
     for (const ws of new Set([workspace, ...workspaces, ...ordered.map(s => s.projectWorkspace || s.workspace)].filter(Boolean))) {
       const roots = ordered.filter(s => (s.projectWorkspace || s.workspace) === ws && !ids.has(s.parentId));
-      html += group('ws:' + ws, baseName(ws), roots, 'folder', true, 'No sessions yet');
+      html += group('ws:' + ws, baseName(ws), roots, 'folder', true, tr('No sessions yet'));
     }
   }
   if (previousTree !== html) {
@@ -61,8 +62,8 @@ export function toolRows(tools) {
     const verb = /read|view|open|cat_file/i.test(t.name) ? 'Read' : /edit|write|replace|patch/i.test(t.name) ? 'Edit'
       : /run|exec|test|terminal|command/i.test(t.name) ? 'Run' : 'Inspect';
     const glyph = { Read: 'book', Edit: 'edit', Run: 'terminal', Inspect: 'search' }[verb];
-    return `<div class="tool-step">${icon(glyph)}<b>${verb}</b><code title="${esc(t.name)}">${esc(t.summary || t.name)}</code>
-      <span class="status-pill ${esc(t.status)}">${esc(t.status)}</span><small>${t.durationMs != null ? esc(t.durationMs) + ' ms' : '—'}</small></div>`;
+    return `<div class="tool-step">${icon(glyph)}<b>${tr(verb)}</b><code title="${esc(t.name)}">${esc(t.summary || t.name)}</code>
+      <span class="status-pill ${esc(t.status)}">${esc(tr(t.status))}</span><small>${t.durationMs != null ? esc(t.durationMs) + ' ms' : '—'}</small></div>`;
   }).join('');
 }
 
@@ -70,35 +71,42 @@ function resultCards(results, harnesses, sessions) {
   return results.map(r => {
     const exists = sessions.some(s => s.id === r.childId);
     return `<div class="result-card"><div class="result-top">${badge(r.harness, harnesses)}
-      <span class="status-pill ${esc(r.status)}">${esc(r.status)}</span><small>${seconds(r.durationMs)}</small></div>
+      <span class="status-pill ${esc(r.status)}">${esc(tr(r.status))}</span><small>${seconds(r.durationMs)}</small></div>
       ${r.snippet ? `<p>${esc(r.snippet)}</p>` : ''}
-      <button data-jump-thread="${esc(r.childId)}" ${exists ? '' : 'disabled'}>${exists ? 'Jump to thread' : 'Thread removed'} ${icon('arrow')}</button></div>`;
+      <button data-jump-thread="${esc(r.childId)}" ${exists ? '' : 'disabled'}>${exists ? tr('Jump to thread') : tr('Thread removed')} ${icon('arrow')}</button></div>`;
   }).join('');
 }
 
-function welcome(session, workspace, demo) {
+const showcases = [
+  ['arena', 'studio', '3-Agent #arena Compare', 'Compare three answers, then adopt one.'],
+  ['plan', 'lock', 'Plan → Mobile Approve Gate', 'Draft a plan for approval on any paired device.'],
+  ['worktrees', 'branch', '#claude #codex in Isolated Worktrees', 'Give each agent a separate Git branch.'],
+  ['review', 'book', 'Review @README.md / /review', 'Run a review with the file attached.'],
+];
+
+function welcome(session, workspace) {
+  const project = '<strong>' + esc(baseName(session?.workspace || workspace)) + '</strong>';
   return `<div class="welcome"><div class="orbit" aria-hidden="true"><i></i><i></i><img src="/mark.svg" alt=""></div>
-    <h2><span class="studio-only">Start a session</span><span class="native-only">Start a conversation</span></h2>
-    <p>Work in <strong>${esc(baseName(session?.workspace || workspace))}</strong> with your agent team.</p>
-    <div class="quick-prompts">
-      <button data-sample="Review the workspace and outline an implementation plan.">${icon('book')} ${demo ? 'Run demo walkthrough' : 'Review workspace'} ${icon('arrow')}</button>
-      <button data-sample="#arena Review the workspace changes in parallel.">${icon('studio')}Compare in arena ${icon('arrow')}</button>
-    </div></div>`;
+    <h2><span class="studio-only">${tr('Start a session')}</span><span class="native-only">${tr('Start a conversation')}</span></h2>
+    <p>${tr('Work in {workspace} with your agent team.', { workspace: project })}</p>
+    <div class="showcase-grid">${showcases.map(([id, glyph, title, detail]) =>
+      `<button type="button" data-showcase="${id}"><span class="showcase-icon">${icon(glyph)}</span>
+        <strong>${tr(title)}</strong><small>${tr(detail)}</small>${icon('arrow')}</button>`).join('')}</div></div>`;
 }
 
 function approvalCard(approval, busy) {
   const { status, targetMode, reason, note } = approval;
   const pending = status === 'pending';
-  const title = pending ? 'Plan ready for approval' : status === 'approved'
-    ? 'Approved · ' + (targetMode === 'accept-edits' ? 'Accept Edits' : 'Auto')
-    : reason === 'revision' ? 'Revision requested' : 'Plan rejected';
+  const title = pending ? tr('Plan ready for approval') : status === 'approved'
+    ? tr('Approved · {mode}', { mode: tr(targetMode === 'accept-edits' ? 'Accept Edits' : 'Auto') })
+    : reason === 'revision' ? tr('Revision requested') : tr('Plan rejected');
   const disabled = busy ? 'disabled' : '';
-  return `<section class="approval-card ${esc(status)}" aria-label="Plan approval">
+  return `<section class="approval-card ${esc(status)}" aria-label="${tr('Plan approval')}">
     <h3>${icon(pending ? 'lock' : status === 'approved' ? 'check' : 'book')}${esc(title)}</h3>
     ${note ? '<p>' + esc(note) + '</p>' : ''}
-    ${pending ? `<div class="approval-actions"><button data-plan-action="auto" class="primary" ${disabled}>${icon('check')}Approve &amp; Run (Auto)</button>
-      <button data-plan-action="accept-edits" class="secondary" ${disabled}>Approve (Accept Edits)</button>
-      <button data-plan-action="revise" ${disabled}>Revise Plan</button><button data-plan-action="reject">Dismiss / Reject</button></div>` : ''}
+    ${pending ? `<div class="approval-actions"><button data-plan-action="auto" class="primary" ${disabled}>${icon('check')}${tr('Approve & Run (Auto)')}</button>
+      <button data-plan-action="accept-edits" class="secondary" ${disabled}>${tr('Approve (Accept Edits)')}</button>
+      <button data-plan-action="revise" ${disabled}>${tr('Revise Plan')}</button><button data-plan-action="reject">${tr('Dismiss / Reject')}</button></div>` : ''}
     </section>`;
 }
 
@@ -151,7 +159,7 @@ export function createTimeline(state) {
       for (const [id, node] of nodes) if (!present.has(id)) { node.el.remove(); nodes.delete(id); }
     }
     if (!messages.length) {
-      entries.innerHTML = welcome(session, state.workspace, state.demo);
+      entries.innerHTML = welcome(session, state.workspace);
     } else {
       if (!nodes.size) entries.replaceChildren();
       const updates = dirtyIds && !switched
@@ -166,42 +174,51 @@ export function createTimeline(state) {
           el.innerHTML = `<header class="msg-head"><strong></strong><small></small></header>
             <details class="thought" hidden><summary></summary><div></div></details>
             <div class="tool-steps"></div><div class="msg-body"></div><div class="approval-slot"></div><div class="attached-files"></div><div class="result-list"></div>
-            <footer class="turn-foot"><small class="turn-stats" title="${estimateNote}"></small>
-              <span class="fork-actions"><button data-fork="${esc(m.id)}">${icon('branch')}Fork from here</button>
-                <button data-fork-harness="${esc(m.id)}" title="Fork with another harness" aria-label="Fork with another harness">${icon('down')}</button></span></footer>`;
+            <footer class="turn-foot"><small class="turn-stats"></small>
+              <span class="fork-actions"><button data-fork="${esc(m.id)}"></button>
+                <button data-fork-harness="${esc(m.id)}">${icon('down')}</button></span></footer>`;
           entries.append(el);
           node = { el };
           nodes.set(m.id, node);
-          el.querySelector('strong').innerHTML = m.role === 'user' ? 'You' : badge(m.harness, state.harnesses) +
-            (m.adoptedFrom ? '<span class="winner-label">Adopted winner</span>' : '');
+        }
+        const el = node.el;
+        const languageChanged = node.language !== getLanguage();
+        if (languageChanged) {
+          node.language = getLanguage();
+          el.querySelector('.turn-stats').title = tr(estimateNote);
+          const fork = el.querySelector('[data-fork-harness]');
+          fork.setAttribute('aria-label', tr('Fork with another harness'));
+          fork.title = tr('Fork with another harness');
+          el.querySelector('[data-fork]').innerHTML = icon('branch') + tr('Fork from here');
+          el.querySelector('strong').innerHTML = m.role === 'user' ? tr('You') : badge(m.harness, state.harnesses) +
+            (m.adoptedFrom ? '<span class="winner-label">' + tr('Adopted winner') + '</span>' : '');
           if (m.attachments?.length) el.querySelector('.attached-files').innerHTML = m.attachments.map(f =>
             `<span title="${esc(f.path)}">${icon('file')}<code class="ellipsis">@${esc(f.path)}</code></span>`).join('');
         }
-        const el = node.el;
-        if (node.status !== m.status) {
+        if (languageChanged || node.status !== m.status) {
           node.status = m.status;
-          el.querySelector('header small').textContent = m.status === 'running' ? 'Streaming…' :
-            new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          el.querySelector('header small').textContent = m.status === 'running' ? tr('Streaming…') :
+            new Date(m.ts).toLocaleTimeString(getLanguage(), { hour: '2-digit', minute: '2-digit' });
         }
         if (m.thoughts) {
           const thought = el.querySelector('details');
           thought.hidden = false;
-          thought.querySelector('summary').textContent = m.thoughtDurationMs != null ? 'Thought for ' + seconds(m.thoughtDurationMs)
-            : m.status === 'running' ? 'Thinking…' : 'Thought';
+          thought.querySelector('summary').textContent = m.thoughtDurationMs != null ? tr('Thought for {duration}', { duration: seconds(m.thoughtDurationMs) })
+            : m.status === 'running' ? tr('Thinking…') : tr('Thought');
           if (node.thoughts !== m.thoughts) {
             thought.querySelector('div').textContent = m.thoughts;
             node.thoughts = m.thoughts;
           }
         }
         const tools = JSON.stringify(m.tools || []);
-        if (node.tools !== tools) {
+        if (languageChanged || node.tools !== tools) {
           el.querySelector('.tool-steps').innerHTML = toolRows(m.tools || []);
           node.tools = tools;
         }
-        const content = m.content || (m.status === 'running' && !m.thoughts ? 'Thinking…' : '');
-        if (content !== node.content) {
+        const content = m.content || (m.status === 'running' && !m.thoughts ? tr('Thinking…') : '');
+        if (content !== node.content || (languageChanged && m.delegationResults)) {
           el.querySelector('.msg-body').innerHTML = m.delegationResults
-            ? `<div class="delegation-heading"><strong>Parallel delegation</strong><button class="compare-btn" data-compare="${esc(m.id)}" title="Compare these answers and add available arena harnesses">${icon('studio')}Compare side-by-side</button></div>`
+            ? `<div class="delegation-heading"><strong>${tr('Parallel delegation')}</strong><button class="compare-btn" data-compare="${esc(m.id)}" title="${tr('Compare these answers and add available arena harnesses')}">${icon('studio')}${tr('Compare side-by-side')}</button></div>`
             : renderMarkdown(content);
           node.content = content;
         }
@@ -219,9 +236,10 @@ export function createTimeline(state) {
     if (!dirtyIds || switched) {
       turns = messages.filter(m => m.role === 'user');
       $('#turnNavigator').hidden = !turns.length;
-      $('#turnButtons').innerHTML = turns.map((m, i) => `<button data-mid-link="${esc(m.id)}" title="${esc(m.content.slice(0, 140))}" aria-label="Turn ${i + 1}">${String(i + 1).padStart(2, '0')}</button>`).join('');
+      $('#turnButtons').innerHTML = turns.map((m, i) => `<button data-mid-link="${esc(m.id)}" title="${esc(m.content.slice(0, 140))}" aria-label="${tr('Turn {n}', { n: i + 1 })}">${String(i + 1).padStart(2, '0')}</button>`).join('');
     }
-    if (switched) {
+    if (!messages.length) host.scrollTop = 0;
+    else if (switched) {
       const pos = scrollPositions.get(nextKey);
       host.scrollTop = Number.isFinite(pos) ? pos : host.scrollHeight;
     } else if (following) host.scrollTop = host.scrollHeight;

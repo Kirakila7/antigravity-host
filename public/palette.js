@@ -1,4 +1,5 @@
-import { $, esc, icon, api, baseName, guarded } from './ui.js';
+import { tr } from './i18n.js';
+import { $, esc, icon, api, baseName, guarded, sessionTitle } from './ui.js';
 
 export function createPalette(state, actions, chooseSession, chooseWorkspace, chooseHarness) {
   const dialog = $('#palette'), query = $('#paletteQuery'), list = $('#paletteList');
@@ -21,22 +22,22 @@ export function createPalette(state, actions, chooseSession, chooseWorkspace, ch
       const heading = r.group !== group ? `<div class="result-group" role="presentation">${esc(r.group)}</div>` : '';
       group = r.group;
       return heading + `<button type="button" role="option" id="option-${i}" tabindex="-1" data-index="${i}">${icon(r.glyph)}<span><strong>${esc(r.label)}</strong>${r.detail ? `<small>${esc(r.detail)}</small>` : ''}</span>${icon('arrow')}</button>`;
-    }).join('') || `<p class="no-results">${pending ? 'Searching…' : 'No matching results'}</p>`;
+    }).join('') || `<p class="no-results">${pending ? tr('Searching…') : tr('No matching results')}</p>`;
     query.removeAttribute('aria-activedescendant');
     move(0, false);
   }
   function search() {
     const current = ++revision, q = query.value.trim().toLowerCase();
     clearTimeout(timer);
-    const local = actions().filter(a => a.label.toLowerCase().includes(q))
-      .map(a => ({ ...a, group: 'Actions' }));
+    const local = actions().filter(a => (a.label + ' ' + (a.keywords || '')).toLowerCase().includes(q))
+      .map(a => ({ ...a, group: tr('Actions') }));
     for (const h of Object.values(state.harnesses)) {
       if (q && ('#' + h.id + ' ' + h.label).toLowerCase().includes(q)) {
-        local.push({ group: 'Harnesses', glyph: 'hash', label: '#' + h.id, detail: h.label, run: () => chooseHarness(h.id) });
+        local.push({ group: tr('Harnesses'), glyph: 'hash', label: '#' + h.id, detail: h.label, run: () => chooseHarness(h.id) });
       }
     }
-    const session = s => ({ group: 'Sessions', glyph: 'thread', label: s.title, detail: baseName(s.workspace), run: () => chooseSession(s.id) });
-    const workspace = w => ({ group: 'Workspaces', glyph: 'folder', label: baseName(w), detail: w, run: () => chooseWorkspace(w) });
+    const session = s => ({ group: tr('Sessions'), glyph: 'thread', label: sessionTitle(s), detail: baseName(s.workspace), run: () => chooseSession(s.id) });
+    const workspace = w => ({ group: tr('Workspaces'), glyph: 'folder', label: baseName(w), detail: w, run: () => chooseWorkspace(w) });
     if (!q) {
       draw([...local, ...state.sessions.slice(0, 5).map(session), ...state.workspaces.map(workspace)]);
       return;
@@ -46,7 +47,7 @@ export function createPalette(state, actions, chooseSession, chooseWorkspace, ch
       const found = await api('/api/search?' + new URLSearchParams({ q }));
       if (current !== revision || !dialog.open) return;
       draw([...local, ...found.sessions.map(session), ...found.messages.map(m => ({
-        group: 'Messages', glyph: 'search', label: m.snippet, detail: m.title, run: () => chooseSession(m.sessionId, m.messageId),
+        group: tr('Messages'), glyph: 'search', label: m.snippet, detail: m.title, run: () => chooseSession(m.sessionId, m.messageId),
       })), ...found.workspaces.map(workspace)]);
     }), 100);
   }
@@ -70,7 +71,7 @@ export function createPalette(state, actions, chooseSession, chooseWorkspace, ch
     if (btn) await pick(Number(btn.dataset.index));
   });
   dialog.addEventListener('close', () => { clearTimeout(timer); revision++; });
-  return { open() {
+  return { refresh() { if (dialog.open) search(); }, open() {
     if (!dialog.open) dialog.showModal();
     query.value = '';
     search();

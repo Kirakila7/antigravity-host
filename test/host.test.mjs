@@ -11,6 +11,10 @@ import { harnessEvents, parseStreamJsonLine } from '../src/adapters.js';
 import { parseAgyPlugins } from '../src/discovery.js';
 import { generateQrMatrix, generateQrSvg } from '../src/qr.js';
 import { activity, turnStats } from '../public/telemetry.js';
+import { createExecManager } from '../src/exec.js';
+import { detectLanguage, en, zh, setLanguage, tr } from '../public/i18n.js';
+import { readExecStream } from '../public/terminal.js';
+import { readSnippet } from '../public/snippets.js';
 import { HostStore } from '../src/store.js';
 import { createHostServer } from '../src/server.js';
 import { extractArtifacts, colorDiff, renderMarkdown } from '../public/markdown.js';
@@ -1307,4 +1311,252 @@ test('Claude and Codex use their planning and edit flags and receive the approve
     assert.equal(calls().at(-1).mode, editing);
     assert.ok(calls().at(-1).prompt.includes(plan.content));
   }
+});
+
+function execStream(host, workspace, command, options = {}) {
+  return fetch(`http://127.0.0.1:${host.port}/api/exec`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ workspace, command }), signal: AbortSignal.timeout(7000), ...options,
+  });
+}
+
+test('exec POST streams ordered lifecycle events, live UTF-8 stdout/stderr and the actual exit code', async t => {
+  const { workspace, host } = await fixture(t, { demo: false });
+  // The second write waits for a file created by the consumer of the first
+  // event. A server that buffers everything until exit cannot pass this test.
+  fs.writeFileSync(path.join(workspace, 'probe.cjs'), `
+    const fs = require('node:fs');
+    console.log(process.cwd());
+    const wait = setInterval(() => {
+      if (!fs.existsSync('continue')) return;
+      clearInterval(wait);
+      const bytes = Buffer.from('终端');
+      process.stderr.write(bytes.subarray(0, 2));
+      setTimeout(() => { process.stderr.write(bytes.subarray(2)); process.exitCode = 7; }, 30);
+    }, 20);
+  `);
+  const response = await execStream(host, workspace, 'node probe.cjs');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /text\/event-stream/);
+  const events = [], chunks = { stdout: '', stderr: '' };
+  await readExecStream(response, (event, data) => {
+    events.push({ event, data });
+    if (event === 'exec_output') {
+      chunks[data.stream] += data.text;
+      if (data.stream === 'stdout') fs.writeFileSync(path.join(workspace, 'continue'), 'go');
+    }
+  });
+  assert.equal(events[0].event, 'exec_started');
+  const { id } = events[0].data;
+  assert.ok(id);
+  assert.equal(events[0].data.demo, false);
+  assert.equal(chunks.stdout.trim(), fs.realpathSync(workspace));
+  assert.equal(chunks.stderr, '终端');
+  assert.ok(events.every(e => e.data.id === id));
+  assert.deepEqual(events.at(-1), { event: 'exec_done', data: { id, exitCode: 7, signal: null, reason: 'failed' } });
+});
+
+test('JSON exec publishes SSE events and stop terminates the command and its child before releasing a checkout', async t => {
+  const { workspace, request, host } = await fixture(t, { demo: false });
+  initRepo(workspace);
+  const tree = (await request('/api/worktrees', 'POST', { workspace, slug: 'terminal' })).body.worktree;
+  const events = await listenEvents(host);
+  try {
+    const command = `node -e "console.log(process.pid,process.cwd());setInterval(()=>{},1000)"`;
+    const started = await request('/api/exec', 'POST', { workspace: tree.path, command });
+    assert.equal(started.status, 202);
+    const { id } = started.body;
+    const next = name => untilEvent(events, (event, data) => event === name && data.id === id);
+    assert.equal((await next('exec_started')).command, command);
+    const output = await next('exec_output');
+    const pid = Number(output.text.split(' ')[0]);
+    assert.ok(pid > 0 && output.text.trimEnd().endsWith(tree.path));
+    const cleanup = () => request('/api/worktrees/cleanup', 'POST', { path: tree.path });
+    assert.equal((await cleanup()).status, 409);
+    assert.equal((await request('/api/exec/' + id + '/stop', 'POST')).status, 200);
+    assert.equal((await next('exec_done')).reason, 'stopped');
+    await waitFor(() => { try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; } });
+    assert.equal((await cleanup()).status, 200);
+    assert.equal((await request('/api/exec/' + id + '/stop', 'POST')).status, 404);
+  } finally { events.close(); }
+});
+
+test('exec accepts only explicit registered roots or owned worktrees, including after links or Git registrations change', async t => {
+  const { workspace, tmp, request } = await fixture(t);
+  initRepo(workspace);
+  const start = ws => request('/api/exec', 'POST', { workspace: ws, command: 'git status' });
+  const sibling = path.join(tmp, 'other');
+  fs.mkdirSync(sibling);
+  for (const ws of [sibling, tmp, '.', '', undefined, workspace + '/../nebula workspace']) {
+    assert.equal((await start(ws)).status, 400);
+  }
+  const alias = path.join(tmp, 'alias');
+  fs.symlinkSync(workspace, alias);
+  await request('/api/workspaces', 'POST', { path: alias });
+  fs.unlinkSync(alias);
+  fs.symlinkSync(sibling, alias);
+  assert.equal((await start(alias)).status, 400);
+  const tree = (await request('/api/worktrees', 'POST', { workspace, slug: 'replaced' })).body.worktree;
+  repoGit(workspace, 'worktree', 'remove', tree.path);
+  repoGit(workspace, 'worktree', 'add', '-q', '--detach', tree.path);
+  assert.equal((await start(tree.path)).status, 400);
+  for (const command of [null, '', '  ', 'x\0y', '猫'.repeat(1400)]) {
+    assert.equal((await request('/api/exec', 'POST', { workspace, command })).status, 400);
+  }
+});
+
+test('demo exec simulates every preset and arbitrary input without running shell commands', async t => {
+  const { workspace, host } = await fixture(t);
+  const marker = path.join(workspace, 'marker');
+  for (const [command, pattern] of [
+    ['npm test', /tests passed/], ['git status', /working tree clean/], ['git log -n 5', /Start demo workspace/],
+    ['echo example > marker', /Custom command/], ['git status && echo anything > marker', /Custom command/],
+  ]) {
+    const events = [];
+    await readExecStream(await execStream(host, workspace, command), (event, data) => events.push({ event, data }));
+    assert.equal(events[0].data.demo, true);
+    assert.equal(events.at(-1).data.exitCode, 0);
+    assert.match(events.filter(e => e.event === 'exec_output').map(e => e.data.text).join(''), pattern);
+    assert.equal(fs.existsSync(marker), false);
+  }
+});
+
+test('exec rejects cross-origin browser requests and enforces a bounded output budget', async t => {
+  const { workspace, host } = await fixture(t, { demo: false });
+  const route = 'http://127.0.0.1:' + host.port + '/api/exec';
+  const post = headers => fetch(route, { method: 'POST', headers, body: JSON.stringify({ workspace, command: 'pwd' }) });
+  assert.equal((await post({ Origin: 'https://other.invalid', 'Content-Type': 'application/json' })).status, 403);
+  assert.equal((await post({ 'Content-Type': 'text/plain' })).status, 415);
+  let bytes = 0, done;
+  await readExecStream(await execStream(host, workspace, 'node -e "process.stdout.write(Buffer.alloc(400000,65))"'), (event, data) => {
+    if (event === 'exec_output') bytes += Buffer.byteLength(data.text);
+    if (event === 'exec_done') done = data;
+  });
+  assert.equal(bytes, 256 * 1024);
+  assert.equal(done.reason, 'output_limit');
+});
+
+test('exec timeout, simultaneous command limit and host shutdown settle every command exactly once', async t => {
+  const manager = createExecManager({ timeoutMs: 150 });
+  t.after(() => manager.close());
+  const first = new Promise(resolve => manager.start(process.cwd(), 'node -e "setInterval(()=>{},1000)"',
+    (event, data) => { if (event === 'exec_done') resolve(data); }));
+  assert.equal((await first).reason, 'timeout');
+  const completed = [];
+  for (let i = 0; i < 4; i++) manager.start(process.cwd(), 'node -e "setInterval(()=>{},1000)"',
+    (event, data) => { if (event === 'exec_done') completed.push(data); });
+  assert.throws(() => manager.start(process.cwd(), 'pwd', () => {}), /busy/);
+  await manager.close();
+  assert.equal(new Set(completed.map(r => r.id)).size, 4);
+  assert.equal(completed.length, 4);
+  assert.ok(completed.every(r => r.reason === 'stopped'));
+  assert.throws(() => manager.start(process.cwd(), 'pwd', () => {}), /busy/);
+});
+
+test('disconnecting a private terminal stream stops the running process', async t => {
+  const { host, workspace } = await fixture(t, { demo: false });
+  const controller = new AbortController();
+  const response = await execStream(host, workspace, 'node -e "console.log(process.pid); setInterval(()=>{},1000)"', { signal: controller.signal });
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  let pid;
+  try {
+    await readExecStream(response, (event, data) => {
+      if (event === 'exec_output') { pid = Number(data.text.trim()); controller.abort(); }
+    });
+  } catch (err) { assert.equal(err.name, 'AbortError'); }
+  finally { clearTimeout(timeout); }
+  assert.ok(pid > 0);
+  await waitFor(() => { try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; } });
+});
+
+test('file explorer excludes macOS bundles, disk images and build directories from search, links and direct reads', async t => {
+  const { workspace, request } = await fixture(t);
+  const paths = ['mac/Release.APP/Contents/Info.plist', 'app.dmg', 'coverage/results.txt', 'build/a.js', 'target/debug/info.txt', '.next/types/a.ts'];
+  for (const file of [...paths, 'build-tools/target.js', 'mac/App.swift']) {
+    fs.mkdirSync(path.dirname(path.join(workspace, file)), { recursive: true });
+    fs.writeFileSync(path.join(workspace, file), 'source');
+  }
+  fs.symlinkSync('mac/Release.APP', path.join(workspace, 'alias'));
+  assert.deepEqual((await request('/api/files')).body.files.sort(), ['build-tools/target.js', 'mac/App.swift']);
+  assert.deepEqual((await request('/api/files?q=Info')).body.files, []);
+  for (const file of [...paths, 'alias/Contents/Info.plist']) {
+    assert.equal((await request('/api/file?' + new URLSearchParams({ workspace, path: file }))).status, 400);
+  }
+});
+
+test('English and Chinese catalogs have identical nonempty keys, placeholders and predictable locale selection', () => {
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  for (const [key, english] of Object.entries(en)) {
+    assert.ok(english.trim() && zh[key].trim(), key);
+    const tokens = value => (value.match(/\{\w+\}/g) || []).sort();
+    assert.deepEqual(tokens(zh[key]), tokens(english), key);
+  }
+  const shell = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const identifiers = new Set(['Studio · Alt+V', 'Antigravity Native · Alt+V', 'release-notes']);
+  for (const [, label] of shell.matchAll(/(?:aria-label|title|placeholder)="([^"]+)"/g)) {
+    assert.ok(identifiers.has(label) || Object.hasOwn(zh, label), 'Untranslated shell label: ' + label);
+  }
+  for (const key of ['Workspace terminal', 'Plan ready for approval', 'D-one Tasks', 'Arena compare', 'Copy output',
+    'Review @README.md / /review', 'Start dictation', 'Ecosystem', 'Inspect worktree', 'Switch language · EN / 中文']) {
+    assert.notEqual(en[key], zh[key], key);
+  }
+  assert.equal(detectLanguage(null, 'zh-Hant-TW'), 'zh');
+  assert.equal(detectLanguage('fr', 'ZH-cn'), 'zh');
+  assert.equal(detectLanguage(null, 'ja-JP'), 'en');
+  assert.equal(detectLanguage('en', 'zh-CN'), 'en');
+  try {
+    setLanguage('zh');
+    assert.equal(tr('Remove {name}', { name: 'A.js' }), '移除 A.js');
+    setLanguage('en');
+    assert.equal(tr('Remove {name}', { name: 'A.js' }), 'Remove A.js');
+  } finally { setLanguage('en'); }
+});
+
+test('UTF-8 picker and host reject malformed or oversized snippets and keep local and @file captures distinct through approval', async t => {
+  const { workspace, host, request, calls } = await recordingHost(t);
+  const file = bytes => ({ name: '笔记.md', size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer });
+  const good = await readSnippet(file(Buffer.from('\uFEFF中文\nconst a = 1;')));
+  assert.deepEqual(good, { name: '笔记.md', content: '中文\nconst a = 1;' });
+  for (const bad of [[0xff, 0xfe], [0], Buffer.alloc(16 * 1024 + 1, 65)]) await assert.rejects(readSnippet(file(bad)));
+  await assert.rejects(readSnippet({ ...file(Buffer.from('%PDF-1.4')), name: 'binary.pdf' }));
+  fs.writeFileSync(path.join(workspace, '笔记.md'), 'workspace copy');
+  const s = host.store.createSession();
+  const base = '/api/sessions/' + s.id;
+  const send = snippets => request(base + '/prompt', 'POST', { prompt: '/plan review @笔记.md', snippets });
+  for (const bad of ['bad', Array(7).fill(good), [{ name: '../index.js', content: 'safe' }], [{ ...good, content: '\0' }], [{ ...good, content: '猫'.repeat(5500) }]]) {
+    assert.equal((await send(bad)).status, 400);
+    assert.equal(s.messages.length, 0);
+  }
+  assert.equal((await send([good])).status, 200);
+  await waitFor(() => s.status === 'idle');
+  assert.deepEqual(s.messages[0].attachments.map(f => f.content).sort(), [good.content, 'workspace copy'].sort());
+  fs.unlinkSync(path.join(workspace, '笔记.md'));
+  await request(base + '/approve', 'POST', { messageId: s.messages[1].id, decision: 'approve' });
+  await waitFor(() => calls().length === 2 && s.status === 'idle');
+  assert.ok(calls().every(call => call.prompt.includes(good.content) && call.prompt.includes('workspace copy')));
+  assert.equal((await request(base + '/export?format=json')).body.messages[0].attachments[0].source, 'local');
+});
+
+test('one-click demo fixture supports real worktrees and README review when launched in an empty directory', async t => {
+  const { workspace, request, host } = await fixture(t);
+  const lookup = (example, ws = workspace) => request('/api/demo/workspace', 'POST', { workspace: ws, example });
+  const examples = await Promise.all(['worktrees', 'review'].map(example => lookup(example)));
+  const sample = examples[0].body.workspace;
+  assert.ok(sample && sample !== workspace);
+  assert.equal(examples[1].body.workspace, sample);
+  assert.deepEqual(fs.readdirSync(workspace), []);
+  const { session } = (await request('/api/sessions', 'POST', { workspace: sample })).body;
+  const url = '/api/sessions/' + session.id + '/prompt';
+  const compare = await request(url, 'POST', { prompt: '#claude #codex Review session persistence.', isolatedWorktree: true });
+  assert.deepEqual(compare.body.children.map(c => c.harness), ['claude', 'codex']);
+  assert.equal(new Set(compare.body.children.map(c => c.worktree.path)).size, 2);
+  const review = await request(url, 'POST', { prompt: '/review @README.md' });
+  assert.match(review.body.session.messages.at(-2).attachments[0].content, /Session notebook/);
+  const parent = host.store.getSession(session.id);
+  await waitFor(() => parent.status === 'idle');
+  assert.match(parent.messages.at(-1).content, /README review/);
+  assert.deepEqual(parent.messages.at(-1).tools.map(tool => tool.summary), ['README.md']);
+  assert.equal((await lookup('worktrees', sample)).body.workspace, sample);
+  fs.writeFileSync(path.join(workspace, 'README.md'), 'Original project');
+  assert.equal((await lookup('review')).body.workspace, workspace);
 });

@@ -306,7 +306,11 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
         summary: 'A round-trip test covers both missing flags and explicit values.',
       },
     }[harness];
-    const thoughts = profile?.thoughts || 'Checking the session schema, tracing its update path, and preparing a regression check.';
+    const request = session.messages.at(-2);
+    const readme = !planning && request?.content.startsWith('/review ') &&
+      request.attachments?.find(file => file.path === 'README.md' && file.source !== 'local');
+    const thoughts = readme ? 'Reading the attached README and checking its setup examples.'
+      : profile?.thoughts || 'Checking the session schema, tracing its update path, and preparing a regression check.';
     const tools = [];
     let text = '';
     try {
@@ -314,8 +318,8 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
       onThought(thoughts);
       await wait(420);
       for (const [name, summary, ms] of [
-        ['read_file', 'src/store.js', 180],
-        ...(planning ? [] : [
+        ['read_file', readme ? readme.path : 'src/store.js', 180],
+        ...(planning || readme ? [] : [
           ['edit_file', 'src/store.js · session defaults', 260],
           ['run_tests', 'node --test test/host.test.mjs', 330],
         ]),
@@ -328,16 +332,23 @@ function runDemoStream({ harness, prompt, session, onThought, onTool, onDelta })
         tools.push(result);
         onTool(result);
       }
-      const request = session.messages.at(-2)?.content || prompt;
-      const subject = request.split('\n')[0].slice(0, 100);
-      for (const chunk of [
+      const subject = (request?.content || prompt).split('\n')[0].slice(0, 100);
+      const chunks = readme ? [
+        '## README review\n',
+        'The attached ' + (readme.truncated ? 'excerpt' : 'file') + ' contains ' +
+          (readme.content.match(/^#{1,6}\s+\S/gm)?.length || 0) + ' Markdown headings.\n\n',
+        /^```/m.test(readme.content)
+          ? 'A fenced example is present. Check that a new contributor can run it from a clean checkout and recognize the expected result.'
+          : 'Add a short, copyable getting-started example with its expected output.',
+      ] : [
         `Demo walkthrough for “${subject}”.\n\n`,
         '## Implementation plan\n' + (profile?.plan || '1. Read the saved session and keep existing fields.\n2. Add defaults for pin and unread state.\n3. Check the load and save round trip.') + '\n\n',
         ...(planning ? [] : [
           '## Code summary\n' + (profile?.summary || 'The session loader fills in missing flags before restoring saved values.') + '\n\n',
           '```js\nconst restoreSession = saved => ({\n  pinned: false,\n  unread: false,\n  ...saved,\n});\n```',
         ]),
-      ]) {
+      ];
+      for (const chunk of chunks) {
         await wait(110);
         text += chunk;
         onDelta(chunk);

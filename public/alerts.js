@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { $, icon, pref, savePref, notify } from './ui.js';
 
 export function createAlerts(openSession) {
@@ -7,7 +8,7 @@ export function createAlerts(openSession) {
   let audio;
   function paint() {
     bell.setAttribute('aria-pressed', String(enabled));
-    bell.title = enabled ? 'Mute completion alerts' : 'Enable completion alerts';
+    bell.title = enabled ? tr('Mute completion alerts') : tr('Enable completion alerts');
     bell.innerHTML = icon(enabled ? 'bell' : 'bell-off');
   }
   // Browsers require a gesture to unlock audio, including after reloading with alerts enabled.
@@ -45,7 +46,7 @@ export function createAlerts(openSession) {
       const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
       system = permission === 'granted';
       if (system && !enabled) toggle();
-      if (!system) notify('Browser notifications are disabled in this browser’s site settings.');
+      if (!system) notify(tr('Browser notifications are disabled in this browser’s site settings.'));
     }
     savePref('system_alerts', String(system));
   }
@@ -58,7 +59,7 @@ export function createAlerts(openSession) {
     if (!background && !pending) return;
     ping();
     if (!background || !system || window.Notification?.permission !== 'granted') return;
-    const title = pending ? 'Plan awaiting approval' : message.status === 'error' ? 'Run failed' : 'Run complete';
+    const title = pending ? tr('Plan awaiting approval') : message.status === 'error' ? tr('Run failed') : tr('Run complete');
     const data = { sessionId: session.id, messageId: message.id };
     const options = { body: session.title, tag: message.id, icon: '/icon-192.png', data, silent: true };
     try {
@@ -77,8 +78,8 @@ export function createAlerts(openSession) {
     if (e.data?.type === 'open-session') openSession(e.data.sessionId, e.data.messageId);
   });
   paint();
-  return { completed, actions: () => window.Notification?.requestPermission && window.isSecureContext ? [{
-    label: system && Notification.permission === 'granted' ? 'Disable browser notifications' : 'Enable browser notifications',
-    detail: 'Completion alerts on this device', glyph: 'bell', run: toggleSystem,
+  return { completed, paint, actions: () => window.Notification?.requestPermission && window.isSecureContext ? [{
+    label: system && Notification.permission === 'granted' ? tr('Disable browser notifications') : tr('Enable browser notifications'),
+    detail: tr('Completion alerts on this device'), glyph: 'bell', run: toggleSystem,
   }] : [] };
 }

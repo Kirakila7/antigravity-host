@@ -1,6 +1,7 @@
 // Only the public shell is available offline. Transcripts, pairing URLs and all API traffic stay network-only.
-const cacheName = 'antigravity-host-shell-0.4.0';
+const cacheName = 'antigravity-host-shell-0.5.0';
 const assets = ['/index.html', '/app.css', '/app.js', '/ui.js', '/palette.js', '/markdown.js', '/conversations.js',
+  '/i18n.js', '/terminal.js', '/composer-context.js', '/snippets.js',
   '/inspector.js', '/files.js', '/composer.js', '/alerts.js', '/arena.js', '/telemetry.js',
   '/icons.svg', '/mark.svg', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', event => {

@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { binaryExtension, MAX_ATTACHMENTS, validateSnippet } from '../public/snippets.js';
 
 const MAX_DEPTH = 8;
 const MAX_ENTRIES = 4000;
@@ -8,15 +9,14 @@ const MAX_FILES = 400;
 const SCAN_BYTES = 32 * 1024 * 1024;
 const PREVIEW_BYTES = 64 * 1024;
 const EXCERPT_BYTES = 4 * 1024;
-const MAX_ATTACHMENTS = 6;
-const skipped = new Set(['.git', 'node_modules', 'dist', '.ds_store']);
-const binaryExtension = /\.(?:png|jpe?g|gif|webp|avif|ico|pdf|zip|gz|bz2|xz|7z|rar|tar|dmg|mp[34]|mov|wav|ogg|woff2?|ttf|otf|exe|dll|dylib|so|o|a|class|pyc|wasm|bin|sqlite3?)$/i;
+const skipped = new Set(['.git', 'node_modules', 'dist', '.ds_store', 'coverage', 'build', 'target', '.next']);
+const skipEntry = name => skipped.has(name.toLowerCase()) || /\.(app|dmg)$/i.test(name);
 const controls = /[\x00-\x08\x0b\x0e-\x1f\x7f]/;
 
 function checkPath(file) {
   if (typeof file !== 'string' || !file || file.length > 1024 || /[\\\x00-\x1f\x7f]/.test(file) ||
       path.isAbsolute(file) || /^[a-z]:/i.test(file) ||
-      file.split('/').some(part => !part || part === '.' || part === '..' || skipped.has(part.toLowerCase()))) {
+      file.split('/').some(part => !part || part === '.' || part === '..' || skipEntry(part))) {
     throw new Error('Expected a relative file path inside the workspace.');
   }
   if (binaryExtension.test(file)) throw new Error('Binary files cannot be opened.');
@@ -115,7 +115,7 @@ export async function listWorkspaceFiles(root, query = '', signal) {
     for await (const entry of folder) {
       signal?.throwIfAborted();
       if (++visited > MAX_ENTRIES || matches.length === MAX_FILES) { budget.truncated = true; break scan; }
-      if (skipped.has(entry.name.toLowerCase())) continue;
+      if (skipEntry(entry.name)) continue;
       const file = dir ? dir + '/' + entry.name : entry.name;
       if (entry.isDirectory()) {
         if (depth < MAX_DEPTH) directories.push({ dir: file, depth: depth + 1 });
@@ -134,34 +134,43 @@ export async function listWorkspaceFiles(root, query = '', signal) {
 
 // Explicit attachments and typed @paths share the same reader as the inspector.
 // An unmatched bare @handle stays ordinary prose. Quoted paths support spaces.
-export async function captureAttachments(resolveRoot, prompt, attachments = [], inherited = []) {
+export async function captureAttachments(resolveRoot, prompt, attachments = [], inherited = [], snippets = []) {
   if (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS) throw new Error('Attach up to six workspace files.');
+  if (!Array.isArray(snippets) || snippets.length > MAX_ATTACHMENTS) throw new Error('Attach up to six files per turn.');
   const paths = new Map();
   for (const file of attachments) { checkPath(file); paths.set(file, true); }
   for (const match of prompt.matchAll(/(?:^|\s)@(?:"((?:[^"\\]|\\.)+)"|([^\s`"'<>()[\]{},;!?]+))/gu)) {
     const file = match[1] === undefined ? match[2].replace(/\.$/, '') : JSON.parse('"' + match[1] + '"');
     if (file && !paths.has(file)) paths.set(file, match[1] !== undefined || /[./\\]/.test(file));
   }
-  if (!paths.size) return inherited;
+  if (!paths.size && !snippets.length) return inherited;
   if (paths.size > MAX_ATTACHMENTS) throw new Error('Attach up to six workspace files.');
-  const root = await resolveRoot();
-  const captured = new Map(inherited.map(f => [f.path, f]));
+  // A dropped file and an @file can have the same basename and different bytes.
+  const key = f => (f.source === 'local' ? 'local:' : 'workspace:') + f.path;
+  const captured = new Map(inherited.map(f => [key(f), f]));
+  for (const snippet of snippets) {
+    const { name, content } = validateSnippet(snippet);
+    const file = { path: name, source: 'local', content, size: Buffer.byteLength(content), truncated: false };
+    captured.set(key(file), file);
+  }
+  const root = paths.size && await resolveRoot();
   for (const [file, required] of paths) {
-    try { captured.set(file, await readText(root, file, EXCERPT_BYTES)); }
+    try { captured.set('workspace:' + file, await readText(root, file, EXCERPT_BYTES)); }
     catch (err) {
       if (!required && err.code === 'ENOENT') continue;
       throw new Error(`@${file}: ${err.code === 'ENOENT' ? 'File not found in this workspace.' : err.message}`);
     }
   }
-  if (captured.size > MAX_ATTACHMENTS) throw new Error('Attach up to six workspace files per plan.');
+  if (captured.size > MAX_ATTACHMENTS) throw new Error('Attach up to six files per turn.');
   return [...captured.values()];
 }
 
 export function withAttachments(prompt, files) {
   if (!files?.length) return prompt;
   const excerpts = files.map(f => [
-    'File ' + JSON.stringify(f.path) + (f.truncated ? ' (excerpt)' : ''),
+    (f.source === 'local' ? 'Local snippet ' : 'File ') + JSON.stringify(f.path) + (f.truncated ? ' (excerpt)' : ''),
     f.content,
   ].join('\n'));
-  return [prompt, '[Attached workspace files]', ...excerpts, '[End attached files]'].join('\n\n');
+  const heading = files.some(f => f.source === 'local') ? '[Attached files]' : '[Attached workspace files]';
+  return [prompt, heading, ...excerpts, '[End attached files]'].join('\n\n');
 }

@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { $, esc, icon, api } from './ui.js';
 
 export function findFiles(workspace, q = '') {
@@ -31,7 +32,20 @@ function fileTree(files, expanded, selected) {
 
 export function createFileExplorer(workspace, attach) {
   const query = $('#fileQuery'), list = $('#workspaceFiles'), preview = $('#filePreview');
-  let root, selected, opened, lines, visible, searchId = 0, previewId = 0, timer;
+  let root, selected, opened, lines, visible, listing, searchId = 0, previewId = 0, timer;
+  function paintMeta() {
+    if (!opened) return;
+    const { size, lineCount, truncated } = opened;
+    const sizeText = size < 1024 ? size + ' B' : (size / 1024).toFixed(1) + ' KiB';
+    $('#fileMeta').textContent = [tr(lineCount === 1 ? '{n} line' : '{n} lines', { n: lineCount.toLocaleString() }), sizeText,
+      ...(truncated ? [tr('First 64 KiB shown')] : [])].join(' · ');
+  }
+  function paintCount() {
+    if (!listing) return;
+    const { count, truncated } = listing;
+    $('#fileCount').textContent = (count ? tr(count === 1 ? '{n} file' : '{n} files', { n: count.toLocaleString() }) : tr('No matching files')) +
+      (truncated ? ' · ' + tr('Listing limited') : '');
+  }
   function clearPreview() {
     ++previewId;
     selected = opened = lines = null;
@@ -50,7 +64,7 @@ export function createFileExplorer(workspace, attach) {
     opened = null;
     preview.hidden = false;
     $('#fileName').textContent = file;
-    $('#fileMeta').textContent = 'Reading…';
+    $('#fileMeta').textContent = tr('Reading…');
     $('#fileCode').hidden = true;
     $('#moreFileLines').hidden = true;
     $('#attachFileBtn').disabled = true;
@@ -65,9 +79,7 @@ export function createFileExplorer(workspace, attach) {
       renderCode();
       $('#fileCode').hidden = false;
       $('#attachFileBtn').disabled = false;
-      const size = data.size < 1024 ? data.size + ' B' : (data.size / 1024).toFixed(1) + ' KiB';
-      $('#fileMeta').textContent = [data.lineCount.toLocaleString() + (data.lineCount === 1 ? ' line' : ' lines'), size,
-        ...(data.truncated ? ['First 64 KiB shown'] : [])].join(' · ');
+      paintMeta();
     } catch (err) { if (id === previewId) $('#fileMeta').textContent = err.message; }
   }
   async function load(id, refreshPreview) {
@@ -77,9 +89,8 @@ export function createFileExplorer(workspace, attach) {
       if (id !== searchId || workspace() !== ws) return;
       const expanded = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.dir));
       list.innerHTML = q ? files.map(file => fileRow(file, file, selected)).join('') : fileTree(files, expanded, selected);
-      const count = files.length.toLocaleString();
-      $('#fileCount').textContent = (files.length ? count + (files.length === 1 ? ' file' : ' files') : 'No matching files') +
-        (truncated ? ' · Listing limited' : '');
+      listing = { count: files.length, truncated };
+      paintCount();
       if (refreshPreview && selected) void open(selected);
     } catch (err) {
       if (id !== searchId) return;
@@ -98,7 +109,8 @@ export function createFileExplorer(workspace, attach) {
       clearPreview();
     }
     if (!root) return;
-    $('#fileCount').textContent = 'Finding files…';
+    listing = null;
+    $('#fileCount').textContent = tr('Finding files…');
     if (debounce) timer = setTimeout(() => load(id, refreshPreview), 120);
     else void load(id, refreshPreview);
   }
@@ -110,5 +122,5 @@ export function createFileExplorer(workspace, attach) {
   };
   $('#moreFileLines').onclick = () => { visible += 500; renderCode(); };
   $('#attachFileBtn').onclick = () => { if (opened && workspace() === root) attach(opened.path); };
-  return { refresh, contextChanged() { if (root !== workspace()) refresh(); } };
+  return { refresh, localize() { paintCount(); paintMeta(); }, contextChanged() { if (root !== workspace()) refresh(); } };
 }

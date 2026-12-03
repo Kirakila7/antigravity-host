@@ -181,6 +181,30 @@ export class GitWorktrees {
   }
 }
 
+// A fresh npx demo can start in an empty folder. Keep the example repository
+// under the host's data directory so the user's folder never needs a git init.
+export async function demoCheckout(dataDir) {
+  const target = path.join(dataDir, 'showcase-project');
+  if (await hasCommit(target)) return target;
+  const staging = await fs.mkdtemp(path.join(dataDir, '.showcase-'));
+  try {
+    await gitText(staging, ['init', '-q', '--template=', '-b', 'main']);
+    await fs.writeFile(path.join(staging, 'README.md'),
+      '# Session notebook\n\nA local notebook for agent conversations. Saved sessions retain their pinned and unread flags.\n');
+    await gitText(staging, ['add', '--', 'README.md']);
+    await gitText(staging, ['-c', 'user.name=AntigravityHost', '-c', 'user.email=demo@localhost',
+      '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Start session notebook']);
+    await fs.rename(staging, target).catch(async err => { if (!await hasCommit(target)) throw err; });
+    return target;
+  } finally { await fs.rm(staging, { recursive: true, force: true }); }
+}
+
+export async function hasCommit(cwd) {
+  try {
+    return (await gitText(cwd, ['rev-parse', '--is-inside-work-tree', '--verify', 'HEAD^{commit}'])).startsWith('true\n');
+  } catch { return false; }
+}
+
 export async function inspectGitWorkspace(workspace) {
   try {
     const prefix = (await git(workspace, ['rev-parse', '--show-prefix'])).text.replace(/\n$/, '');

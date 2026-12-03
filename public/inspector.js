@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { $, esc, icon, api, copyText, notify, guarded } from './ui.js';
 import { extractArtifacts, colorDiff, renderMarkdown } from './markdown.js';
 import { createFileExplorer } from './files.js';
@@ -26,10 +27,10 @@ export function createInspector(state, active, openSession, attachFile) {
       return cached.items;
     });
     const html = artifacts.length ? artifacts.map((a, i) => `<article class="artifact">
-      <div class="artifact-head"><span class="artifact-icon">${icon(a.type === 'code' ? 'code' : 'file')}</span><div><small>${esc(a.type)}</small><h3>${esc(a.title)}</h3></div>
-      <button class="icon-btn" data-copy-artifact="${i}" aria-label="Copy ${esc(a.title)}" title="Copy">${icon('copy')}</button></div>
+      <div class="artifact-head"><span class="artifact-icon">${icon(a.type === 'code' ? 'code' : 'file')}</span><div><small>${esc(tr(a.type))}</small><h3>${esc(a.title)}</h3></div>
+      <button class="icon-btn" data-copy-artifact="${i}" aria-label="${esc(tr('Copy {title}', { title: a.title }))}" title="${tr('Copy')}">${icon('copy')}</button></div>
       <div class="artifact-body">${a.type === 'code' ? '<pre><code>' + esc(a.text) + '</code></pre>' : renderMarkdown(a.text)}</div>
-      </article>`).join('') : empty('file', 'No artifacts yet', 'Plans and code from this conversation will appear here.');
+      </article>`).join('') : empty('file', tr('No artifacts yet'), tr('Plans and code from this conversation will appear here.'));
     if (html !== artifactHTML) { pane('artifacts').innerHTML = html; artifactHTML = html; }
   }
   pane('artifacts').onclick = guarded(async e => {
@@ -41,27 +42,27 @@ export function createInspector(state, active, openSession, attachFile) {
     if (!state.boot) return;
     const { agy } = state.boot;
     const harnesses = Object.values(state.harnesses).filter(h => h.id !== 'demo');
-    const items = harnesses.map(h => `<div class="eco-row" title="${esc(h.path || 'CLI not found')}"><i class="engine-dot" style="--agent:${esc(h.color)}"></i><span>${esc(h.label)}</span><small class="${h.installed ? 'success' : ''}">${h.installed ? 'Installed' : 'Unavailable'}</small></div>`).join('');
+    const items = harnesses.map(h => `<div class="eco-row" title="${esc(h.path || tr('CLI not found'))}"><i class="engine-dot" style="--agent:${esc(h.color)}"></i><span>${esc(h.label)}</span><small class="${h.installed ? 'success' : ''}">${h.installed ? tr('Installed') : tr('Unavailable')}</small></div>`).join('');
     const plugins = agy?.plugins || [], servers = agy?.mcpServers || [];
-    pane('ecosystem').innerHTML = `<div class="section-head"><h3>Harnesses</h3><small>${harnesses.filter(h => h.installed).length} installed</small></div>${items}
-      <div class="section-head"><h3>AGY plugins</h3><small>${plugins.length}</small></div>
-      ${plugins.map(p => `<div class="eco-row" title="${esc(p.components)}">${icon('layers')}<span>${esc(p.name)}</span><small>${esc(p.version || p.status)}</small></div>`).join('') || '<p class="muted">No plugins discovered.</p>'}
-      <div class="section-head"><h3>MCP servers</h3><small>${servers.length}</small></div>
-      ${servers.map(m => `<div class="eco-row">${icon('terminal')}<span>${esc(m)}</span></div>`).join('') || '<p class="muted">No servers configured.</p>'}`;
+    pane('ecosystem').innerHTML = `<div class="section-head"><h3>${tr('Harnesses')}</h3><small>${tr('{n} installed', { n: harnesses.filter(h => h.installed).length })}</small></div>${items}
+      <div class="section-head"><h3>${tr('AGY plugins')}</h3><small>${plugins.length}</small></div>
+      ${plugins.map(p => `<div class="eco-row" title="${esc(p.components)}">${icon('layers')}<span>${esc(p.name)}</span><small>${esc(p.version || tr(p.status))}</small></div>`).join('') || '<p class="muted">' + tr('No plugins discovered.') + '</p>'}
+      <div class="section-head"><h3>${tr('MCP servers')}</h3><small>${servers.length}</small></div>
+      ${servers.map(m => `<div class="eco-row">${icon('terminal')}<span>${esc(m)}</span></div>`).join('') || '<p class="muted">' + tr('No servers configured.') + '</p>'}`;
   }
 
   function renderDiff() {
     const box = $('#diffViewer');
     if (!diff) { box.replaceChildren(); return; }
     const lines = (diff.preview ?? diff.diff ?? '').split('\n');
-    const body = diff.kind === 'binary' ? '<p>Binary file · no UTF-8 preview.</p>' :
-      diff.kind === 'diff' && !diff.diff ? '<p>No changes in this file.</p>' :
+    const body = diff.kind === 'binary' ? '<p>' + tr('Binary file · no UTF-8 preview.') + '</p>' :
+      diff.kind === 'diff' && !diff.diff ? '<p>' + tr('No changes in this file.') + '</p>' :
       `<pre class="diff-code"><code>${colorDiff(lines.slice(0, linesVisible), diff.kind === 'preview')}</code></pre>`;
-    const label = diff.kind === 'preview' ? 'Untracked · UTF-8 preview' : diff.kind === 'binary' ? 'Untracked' :
-      [diff.staged && 'Staged', diff.unstaged && 'Working tree'].filter(Boolean).join(' + ') || 'Unified diff';
+    const label = diff.kind === 'preview' ? tr('Untracked · UTF-8 preview') : diff.kind === 'binary' ? tr('Untracked') :
+      [diff.staged && tr('Staged'), diff.unstaged && tr('Working tree')].filter(Boolean).join(' + ') || tr('Unified diff');
     box.innerHTML = `<header class="diff-head"><small>${esc(label)}</small><strong>${esc(diff.file)}</strong></header>${body}
-      ${lines.length > linesVisible ? '<button class="secondary" data-more-lines>Show more lines</button>' : ''}
-      ${diff.truncated ? '<p class="muted">Output truncated at the size limit.</p>' : ''}`;
+      ${lines.length > linesVisible ? '<button class="secondary" data-more-lines>' + tr('Show more lines') + '</button>' : ''}
+      ${diff.truncated ? '<p class="muted">' + tr('Output truncated at the size limit.') + '</p>' : ''}`;
   }
   function gitQuery(extra = {}) {
     return new URLSearchParams({ workspace: workspace(), ...(member && { worktree: member }), ...extra });
@@ -69,7 +70,7 @@ export function createInspector(state, active, openSession, attachFile) {
   async function openFile(file, refresh = false) {
     selectedFile = file;
     const request = ++diffRequest;
-    if (!refresh) { diff = null; $('#diffViewer').textContent = 'Loading diff…'; }
+    if (!refresh) { diff = null; $('#diffViewer').textContent = tr('Loading diff…'); }
     for (const btn of $('#gitFiles').querySelectorAll('button')) btn.setAttribute('aria-pressed', String(btn.dataset.file === file));
     try {
       const result = await api('/api/git/diff?' + gitQuery({ file }));
@@ -93,18 +94,18 @@ export function createInspector(state, active, openSession, attachFile) {
       fileListHTML = null;
       ++diffRequest;
       diff = selectedFile = null;
-      $('#gitBranch').textContent = 'Changes';
-      $('#gitFiles').textContent = 'Reading workspace…';
+      $('#gitBranch').textContent = tr('Changes');
+      $('#gitFiles').textContent = tr('Reading workspace…');
       $('.worktree-picker').hidden = true;
       renderDiff();
     }
     try {
       const git = await api('/api/git?' + gitQuery());
       if (request !== gitRequest || workspace() !== ws || tab !== 'changes') return;
-      $('#gitBranch').textContent = git.isRepo ? git.branch : 'Changes';
+      $('#gitBranch').textContent = git.isRepo ? git.branch : tr('Changes');
       const files = git.files || [];
-      const html = files.length ? files.map(f => `<button class="file-row" data-file="${esc(f.path)}" title="${esc(f.path)}"><code>${esc(f.status.trim())}</code><span>${esc(f.path)}</span>${icon('chevron')}</button>`).join('') + (git.truncated ? '<p>File listing truncated.</p>' : '')
-        : empty('branch', git.isRepo ? 'Working tree clean' : 'No Git repository', member || ws);
+      const html = files.length ? files.map(f => `<button class="file-row" data-file="${esc(f.path)}" title="${esc(f.path)}"><code>${esc(f.status.trim())}</code><span>${esc(f.path)}</span>${icon('chevron')}</button>`).join('') + (git.truncated ? '<p>' + tr('File listing truncated.') + '</p>' : '')
+        : empty('branch', git.isRepo ? tr('Working tree clean') : tr('No Git repository'), member || ws);
       if (html !== fileListHTML) { $('#gitFiles').innerHTML = html; fileListHTML = html; }
       if (files.some(f => f.path === selectedFile)) await openFile(selectedFile, true);
       else { ++diffRequest; selectedFile = diff = null; renderDiff(); }
@@ -112,7 +113,7 @@ export function createInspector(state, active, openSession, attachFile) {
         const { worktrees } = await api('/api/worktrees?' + new URLSearchParams({ workspace: ws }));
         if (request !== gitRequest || workspace() !== ws || tab !== 'changes') return;
         const picker = $('#gitWorktree');
-        const options = worktrees.map(t => `<option value="${esc(t.current ? '' : t.path)}" title="${esc(t.path)}">${esc(t.branch)} · ${t.changedFileCount ?? '—'} changed${t.current ? ' · current' : ''}</option>`).join('');
+        const options = worktrees.map(t => `<option value="${esc(t.current ? '' : t.path)}" title="${esc(t.path)}">${esc(t.branch)} · ${tr('{n} changed', { n: t.changedFileCount ?? '—' })}${t.current ? ' · ' + tr('current') : ''}</option>`).join('');
         if (picker.innerHTML !== options) { picker.innerHTML = options; picker.value = member; }
         $('.worktree-picker').hidden = worktrees.length <= 1;
       } else $('.worktree-picker').hidden = true;
@@ -146,7 +147,7 @@ export function createInspector(state, active, openSession, attachFile) {
   function renderTasks() {
     $('#doneTaskList').innerHTML = tasks.map(t => {
       const running = tasksPending.has(t.id) || state.sessions.some(s => s.doneTaskId === t.id && s.status === 'running');
-      return `<div class="task-row ${t.done ? 'complete' : ''}"><i>${t.done ? '✓' : '○'}</i><span>${esc(t.text)}</span>${t.done ? '' : `<button class="secondary" data-task="${esc(t.id)}" ${running ? 'disabled' : ''}>${running ? 'Running' : 'Dispatch'}</button>`}</div>`;
+      return `<div class="task-row ${t.done ? 'complete' : ''}"><i>${t.done ? '✓' : '○'}</i><span>${esc(t.text)}</span>${t.done ? '' : `<button class="secondary" data-task="${esc(t.id)}" ${running ? 'disabled' : ''}>${running ? tr('Running') : tr('Dispatch')}</button>`}</div>`;
     }).join('');
   }
   async function refreshTasks() {
@@ -155,7 +156,7 @@ export function createInspector(state, active, openSession, attachFile) {
       const result = await api('/api/done/tasks');
       if (request !== taskRequest) return;
       tasks = result.ok ? result.data?.tasks || [] : [];
-      $('#doneStatus').textContent = result.ok ? (tasks.length ? 'Connected · successful runs check off their task.' : 'Connected · no tasks.') : 'D-one offline · ' + result.error;
+      $('#doneStatus').textContent = result.ok ? (tasks.length ? tr('Connected · successful runs check off their task.') : tr('Connected · no tasks.')) : tr('D-one offline') + ' · ' + result.error;
     } catch (err) {
       if (request !== taskRequest) return;
       tasks = [];
@@ -193,6 +194,11 @@ export function createInspector(state, active, openSession, attachFile) {
   }
   return {
     select, renderArtifacts,
+    localize() {
+      artifactCache.clear();
+      if (tab === 'files') explorer.localize();
+      else if (tab) { renderDiff(); select(tab); }
+    },
     contextChanged() {
       if (tab === 'changes' && workspace() !== gitWorkspace) void refreshGit();
       if (tab === 'files') explorer.contextChanged();
@@ -204,7 +210,7 @@ export function createInspector(state, active, openSession, attachFile) {
       if (tab === 'files' && ws === workspace()) explorer.refresh();
     },
     taskSynced(result) {
-      if (result.ok === false) notify('D-one could not check off the task: ' + result.error);
+      if (result.ok === false) notify(tr('D-one could not check off the task') + ' · ' + result.error);
       if (tab === 'done') void refreshTasks();
     },
   };

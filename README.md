@@ -157,6 +157,22 @@ flowchart LR
 
 Supported `#` aliases: `#agy` / `#antigravity`, `#claude` / `#cc` / `#claude-code`, `#codex` / `#openai`, `#gemini`, `#grok`, `#muse`, `#dsh` / `#deepseek`, `#demo`.
 
+### Language, terminal and composer (v0.5.0)
+
+**EN / 中** switches Studio and Antigravity Native in place. The first visit follows the browser language. The top bar and **⌘K / Ctrl+K** palette remember your choice on this device. 首次打开时会根据浏览器语言选择中文或英文。切换语言时，对话、草稿和终端输出都会保留。
+
+**⌘J / Ctrl+J** opens the workspace terminal. Run a preset or type a shell command. The cwd badge shows the checkout, including a session’s isolated worktree. Output streams as it arrives. Stop terminates a running command, and Copy output copies the current buffer. Each command has a 60-second timeout and a combined 256 KiB stdout/stderr limit. The host allows four simultaneous commands. Live commands run with the host user's permissions. In `--demo`, all commands use an in-process simulator.
+
+Use the **microphone** to dictate into the draft in the selected language on browsers with speech recognition. Drop UTF-8 text or code files onto the composer, or use the **paperclip**. Each local snippet can be up to 16 KiB. A turn can carry six files in total, including workspace `@file` references. Click a chip’s × to remove it before sending.
+
+The four welcome cards launch a three-agent Arena comparison, a plan with a mobile approval gate, parallel Claude/Codex worktrees, or `/review @README.md`. In demo mode, if the selected example needs a README or a committed Git checkout that the current folder lacks, the host uses a small sample repository under its data directory.
+
+| Terminal API | Behavior |
+| --- | --- |
+| `POST /api/exec` | Send JSON `{workspace, command}` with a registered absolute workspace path or an owned worktree. Use `Accept: text/event-stream` for a private response stream. Closing the stream stops the command. With a JSON response, subscribe to `/api/events` before starting and use the returned `id` to follow the command. |
+| `exec_started`, `exec_output`, `exec_done` | Each SSE event carries the command `id`. Output includes `stream` (stdout/stderr) and `text`. The final event includes `exitCode`, `signal`, and a completion reason. |
+| `POST /api/exec/:id/stop` | Stops an active command. A paired LAN client uses the same bearer token as the rest of the host API. |
+
 ### Plan approval, workspace files and recipes (v0.4.0)
 
 Start with `/plan` or select **Plan** in the composer. A completed plan has an approval card in Studio, Native and the paired mobile PWA. Approve it in **Auto** or **Accept Edits** to execute that exact plan in its conversation. **Revise Plan** opens a draft for the selected plan. Sending the revision retires the previous card. **Dismiss / Reject** records the decision. Connected clients receive the decision immediately, and reconnecting restores it.

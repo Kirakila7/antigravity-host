@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 import { seconds } from './ui.js';
 
 export const estimateNote = 'Answer and reasoning characters. Tokens are estimated at four characters per token. Speed uses total elapsed time.';
@@ -42,6 +43,6 @@ export function activity(message, sessions, now = Date.now()) {
 }
 
 export function statsText(stats, showTools = true) {
-  return [stats.elapsed != null && seconds(stats.elapsed), showTools && `${stats.tools} tool${stats.tools === 1 ? '' : 's'}`,
-    `≈${stats.tokens.toLocaleString()} tok`, `${stats.chars.toLocaleString()} chars`].filter(Boolean).join(' · ');
+  return [stats.elapsed != null && seconds(stats.elapsed), showTools && tr(stats.tools === 1 ? '{n} tool' : '{n} tools', { n: stats.tools }),
+    `≈${stats.tokens.toLocaleString()} tok`, tr('{n} chars', { n: stats.chars.toLocaleString() })].filter(Boolean).join(' · ');
 }

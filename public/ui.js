@@ -1,23 +1,26 @@
+import { tr } from './i18n.js';
+
 export const $ = selector => document.querySelector(selector);
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const icon = name => `<svg class="ico" aria-hidden="true"><use href="/icons.svg#${esc(name)}"/></svg>`;
-export const baseName = value => value?.split(/[/\\]/).filter(Boolean).pop() || value || 'Workspace';
+export const baseName = value => value?.split(/[/\\]/).filter(Boolean).pop() || value || tr('Workspace');
 export const seconds = ms => ms == null ? '—' : (ms / 1000).toFixed(1) + 's';
 export const pref = (key, fallback) => localStorage.getItem('agy_host_' + key) ?? fallback;
 export const savePref = (key, value) => localStorage.setItem('agy_host_' + key, value);
+export const sessionTitle = s => s.title === 'New Antigravity Session' && !s.messages?.length ? tr('New Antigravity Session') : s.title;
 export const badge = (harness, harnesses) => {
   const h = harnesses[harness];
   const color = /^#[\da-f]{6}$/i.test(h?.color) ? h.color : '#9485cf';
   return `<span class="agent-tag" style="--agent:${color}"><i></i>${esc(h?.short || harness)}</span>`;
 };
 
-async function hostResponse(route, method, body) {
-  const headers = {};
+export async function hostResponse(route, method, body, accept = 'application/json') {
+  const headers = { Accept: accept };
   const token = sessionStorage.getItem('agy_host_token');
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(route, { method, headers, body: JSON.stringify(body) });
-  if (!response.ok) throw new Error((await response.json()).error || 'Host returned ' + response.status);
+  if (!response.ok) throw new Error(tr((await response.json()).error || 'Host returned ' + response.status));
   return response;
 }
 
@@ -61,9 +64,9 @@ export async function copyText(text) {
     const success = document.execCommand('copy');
     field.remove();
     prev?.focus({ preventScroll: true });
-    if (!success) throw new Error('Clipboard access is unavailable.');
+    if (!success) throw new Error(tr('Clipboard access is unavailable.'));
   }
-  notify('Copied to clipboard');
+  notify(tr('Copied to clipboard'));
 }
 
 export function guarded(action) {

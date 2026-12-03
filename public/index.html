@@ -29,7 +29,9 @@
       <button data-view-choice="native" title="Antigravity Native · Alt+V"><svg class="ico" aria-hidden="true"><use href="/icons.svg#native"/></svg><span><span class="wide-label">Antigravity </span>Native</span></button>
     </div>
     <div class="app-actions">
-      <button id="paletteBtn" class="search-button" aria-label="Search commands and conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><span>Search</span><kbd id="searchShortcut">⌘ K</kbd></button>
+      <button id="paletteBtn" class="search-button" aria-label="Search commands and conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><span data-i18n>Search</span><kbd id="searchShortcut">⌘ K</kbd></button>
+      <button id="langBtn" class="lang-toggle" title="Switch language" aria-label="Switch language"><span lang="en">EN</span><i>/</i><span lang="zh">中</span></button>
+      <button id="terminalBtn" class="icon-btn" title="Workspace terminal" aria-label="Workspace terminal" aria-controls="terminalDrawer" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg></button>
       <button class="icon-btn" id="bellBtn" aria-label="Completion alerts" aria-pressed="false" title="Enable completion alerts"><svg class="ico" aria-hidden="true"><use href="/icons.svg#bell-off"/></svg></button>
       <button class="icon-btn desktop" id="themeBtn" aria-label="Toggle theme" title="Toggle theme"><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg></button>
       <button class="icon-btn desktop" id="qrBtn" aria-label="Pair a device" title="Pair a device"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg></button>
@@ -38,15 +40,15 @@
   <div class="layout">
     <button id="drawerScrim" aria-label="Close drawer" tabindex="-1" hidden></button>
     <aside class="sidebar" id="sidebar" aria-labelledby="sidebarTitle">
-      <header class="panel-heading"><h2 id="sidebarTitle"><span class="studio-only">Sessions</span><span class="native-only">Conversations</span></h2><button class="icon-btn mobile" data-close-drawer aria-label="Close conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
+      <header class="panel-heading"><h2 id="sidebarTitle"><span class="studio-only" data-i18n>Sessions</span><span class="native-only" data-i18n>Conversations</span></h2><button class="icon-btn mobile" data-close-drawer aria-label="Close conversations"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
       <button id="switchWsBtn" class="workspace-switch" title="Select workspace"><svg class="ico" aria-hidden="true"><use href="/icons.svg#folder"/></svg><span id="wsPath" class="ellipsis">Select workspace</span><svg class="ico" aria-hidden="true"><use href="/icons.svg#down"/></svg></button>
-      <div class="new-session-tools"><button class="new-session" id="newSessionBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span class="studio-only">New session</span><span class="native-only">New conversation</span></button>
+      <div class="new-session-tools"><button class="new-session" id="newSessionBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span class="studio-only" data-i18n>New session</span><span class="native-only" data-i18n>New conversation</span></button>
         <button class="isolation-btn" id="newIsolationBtn" aria-label="Isolated Worktree for new sessions" aria-pressed="false" title="Isolated Worktree for new sessions · branch from HEAD"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg></button></div>
       <nav class="session-list" id="sessionList" aria-label="Session list"></nav>
       <footer class="side-footer">
         <div class="connection"><i class="live-dot" id="connectionDot"></i><span id="connectionLabel" role="status">Connecting…</span><span class="version" id="version"></span></div>
-        <div class="mobile footer-tools"><button data-action="theme"><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg>Theme</button><button data-action="qr"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg>Pair device</button></div>
-        <button class="surface-control studio-only" id="surfaceBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span>Surface</span><span id="surfaceLabel"></span></button>
+        <div class="mobile footer-tools"><button data-action="theme" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#sun"/></svg>Theme</button><button data-action="qr" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg>Pair device</button></div>
+        <button class="surface-control studio-only" id="surfaceBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#layers"/></svg><span data-i18n>Surface</span><span id="surfaceLabel"></span></button>
       </footer>
     </aside>
     <main class="main" id="main">
@@ -57,54 +59,68 @@
         <div class="menu-wrap">
           <button id="threadMenuBtn" class="icon-btn" title="Conversation actions" aria-label="Conversation actions" aria-expanded="false" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#more"/></svg></button>
           <div id="threadMenu" class="popover thread-menu" hidden>
-            <button data-action="rename"><svg class="ico" aria-hidden="true"><use href="/icons.svg#edit"/></svg>Rename</button><button data-action="pin"><svg class="ico" aria-hidden="true"><use href="/icons.svg#pin"/></svg><span id="threadPinText">Pin</span></button>
-            <button data-action="handoff"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button>
-            <button data-action="export-md"><svg class="ico" aria-hidden="true"><use href="/icons.svg#file"/></svg>Export Markdown</button>
-            <button data-action="export-json"><svg class="ico" aria-hidden="true"><use href="/icons.svg#code"/></svg>Export JSON</button>
-            <button data-action="delete" class="danger">Delete conversation…</button>
+            <button data-action="rename" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#edit"/></svg>Rename</button><button data-action="pin"><svg class="ico" aria-hidden="true"><use href="/icons.svg#pin"/></svg><span id="threadPinText">Pin</span></button>
+            <button data-action="handoff" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button>
+            <button data-action="export-md" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#file"/></svg>Export Markdown</button>
+            <button data-action="export-json" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#code"/></svg>Export JSON</button>
+            <button data-action="delete" class="danger" data-i18n>Delete conversation…</button>
           </div>
         </div>
         <button id="openInspectorBtn" class="icon-btn mobile" aria-label="Open inspector" aria-controls="inspector" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg></button>
       </header>
-      <nav id="turnNavigator" class="turn-nav studio-only" aria-label="Turn navigator" hidden><span><svg class="ico" aria-hidden="true"><use href="/icons.svg#turns"/></svg>Turns</span><div id="turnButtons"></div></nav>
+      <nav id="turnNavigator" class="turn-nav studio-only" aria-label="Turn navigator" hidden><span data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#turns"/></svg>Turns</span><div id="turnButtons"></div></nav>
       <section class="messages" id="messages" aria-label="Agent timeline" tabindex="0"><div id="entries"></div></section>
       <div class="composer-wrap">
         <form class="composer" id="composerForm">
           <div id="hashMenu" class="popover hash-menu" aria-label="Delegate to harness" hidden></div>
           <div id="suggestMenu" class="popover suggest-menu" role="listbox" aria-label="Composer suggestions" hidden></div>
+          <div id="snippetChips" class="snippet-chips" aria-label="Attached snippets" hidden></div>
+          <input type="file" id="snippetPicker" multiple hidden>
           <textarea id="promptInput" rows="2" aria-label="Message" aria-autocomplete="list" aria-controls="suggestMenu" placeholder="Message, @file, /recipe, or #harness…"></textarea>
           <div class="composer-tools">
+            <div class="composer-options">
             <label class="select-control harness-control" title="Conversation harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg><select id="harnessSelect" aria-label="Harness"><option value="agy">Antigravity</option></select></label>
-            <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto">Auto</option><option value="accept-edits">Accept Edits</option><option value="plan">Plan</option></select></label>
-            <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">XHigh</option><option value="max">Max</option></select></label>
+            <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto" data-i18n>Auto</option><option value="accept-edits" data-i18n>Accept Edits</option><option value="plan" data-i18n>Plan</option></select></label>
+            <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low" data-i18n>Low</option><option value="medium" data-i18n>Medium</option><option value="high" selected data-i18n>High</option><option value="xhigh" data-i18n>XHigh</option><option value="max" data-i18n>Max</option></select></label>
+            </div>
             <button type="button" class="icon-btn" id="sandboxBtn" aria-label="Antigravity sandbox" aria-pressed="true" title="Antigravity CLI sandbox"><svg class="ico" aria-hidden="true"><use href="/icons.svg#lock"/></svg></button>
-            <button type="button" class="isolation-btn" id="worktreeBtn" aria-label="Isolated Worktree" aria-pressed="false" title="Isolated Worktree"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><span>Isolated Worktree</span></button>
+            <button type="button" class="isolation-btn" id="worktreeBtn" aria-label="Isolated Worktree" aria-pressed="false" title="Isolated Worktree"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><span data-i18n>Isolated Worktree</span></button>
+            <button type="button" class="icon-btn" id="snippetBtn" aria-label="Attach local files" title="Attach local files"><svg class="ico" aria-hidden="true"><use href="/icons.svg#clip"/></svg></button>
+            <button type="button" class="icon-btn" id="voiceBtn" aria-label="Start dictation" title="Start dictation" aria-pressed="false" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#mic"/></svg></button>
             <button type="button" class="icon-btn" id="hashBtn" aria-label="Delegate to harness" title="Delegate to harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#hash"/></svg></button>
             <button type="button" class="send-btn stop" id="stopBtn" aria-label="Stop run" title="Stop run" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#stop"/></svg></button>
             <button type="submit" class="send-btn" id="sendBtn" aria-label="Send message" title="Send message"><svg class="ico" aria-hidden="true"><use href="/icons.svg#up"/></svg></button>
           </div>
         </form>
-        <div class="composer-hint"><span id="composerStatus">Antigravity</span><span><kbd>↵</kbd> Send <b>·</b> <kbd>⇧ ↵</kbd> New line</span></div>
+        <div class="composer-hint"><span id="composerStatus">Antigravity</span><span data-i18n><kbd>↵</kbd> Send <b>·</b> <kbd>⇧ ↵</kbd> New line</span></div>
       </div>
+      <section id="terminalDrawer" aria-labelledby="terminalTitle" hidden>
+        <header class="terminal-head"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg><h2 id="terminalTitle" data-i18n>Terminal</h2>
+          <code id="terminalCwd" class="ellipsis"></code><button id="terminalClose" class="icon-btn" title="Close terminal" aria-label="Close terminal"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
+        <div class="terminal-presets" aria-label="Quick commands"><button data-command="npm test">npm test</button><button data-command="git status">git status</button><button data-command="git log -n 5">git log -n 5</button></div>
+        <pre id="terminalOutput" tabindex="0" aria-label="Command output"></pre>
+        <form id="terminalForm"><span aria-hidden="true">$</span><input id="terminalCommand" aria-label="Command" placeholder="Enter a command…" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="primary" type="submit" data-i18n>Run</button></form>
+        <footer class="terminal-foot"><small id="terminalStatus" role="status"></small><button id="terminalStop" data-i18n disabled>Stop</button><button id="terminalClear" data-i18n>Clear</button><button id="terminalCopy" data-i18n>Copy output</button></footer>
+      </section>
     </main>
     <aside class="inspector" id="inspector" aria-labelledby="inspectorTitle">
-      <header class="panel-heading"><h2 id="inspectorTitle"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg>Inspector</h2><button class="icon-btn mobile" data-close-drawer aria-label="Close inspector"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
+      <header class="panel-heading"><h2 id="inspectorTitle" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg>Inspector</h2><button class="icon-btn mobile" data-close-drawer aria-label="Close inspector"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></header>
       <div class="tabs" role="tablist" aria-label="Inspector tabs">
-        <button role="tab" data-tab="artifacts" id="tab-artifacts" aria-controls="pane-artifacts">Artifacts</button>
-        <button role="tab" data-tab="changes" id="tab-changes" aria-controls="pane-changes">Changes</button>
-        <button role="tab" data-tab="files" id="tab-files" aria-controls="pane-files">Files</button>
-        <button role="tab" data-tab="ecosystem" id="tab-ecosystem" aria-controls="pane-ecosystem">Ecosystem</button>
+        <button role="tab" data-tab="artifacts" id="tab-artifacts" aria-controls="pane-artifacts" data-i18n>Artifacts</button>
+        <button role="tab" data-tab="changes" id="tab-changes" aria-controls="pane-changes" data-i18n>Changes</button>
+        <button role="tab" data-tab="files" id="tab-files" aria-controls="pane-files" data-i18n>Files</button>
+        <button role="tab" data-tab="ecosystem" id="tab-ecosystem" aria-controls="pane-ecosystem" data-i18n>Ecosystem</button>
         <button role="tab" data-tab="done" id="tab-done" aria-controls="pane-done">D-one</button>
       </div>
       <section class="pane" role="tabpanel" id="pane-artifacts" aria-labelledby="tab-artifacts" hidden></section>
       <section class="pane" role="tabpanel" id="pane-files" aria-labelledby="tab-files" hidden>
-        <div class="section-head"><h3>Workspace files</h3><button id="refreshFilesBtn" class="icon-btn" aria-label="Refresh files"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <div class="section-head"><h3 data-i18n>Workspace files</h3><button id="refreshFilesBtn" class="icon-btn" aria-label="Refresh files"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
         <label class="file-search"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="fileQuery" aria-label="Search workspace files" placeholder="Find a file…" autocomplete="off"></label>
         <div id="workspaceFiles" aria-label="Workspace file tree"></div><small id="fileCount" role="status"></small>
         <section id="filePreview" aria-label="Code preview" hidden>
           <header><strong id="fileName"></strong><small id="fileMeta"></small></header>
           <div id="fileCode" tabindex="0" aria-label="File content"><pre class="line-numbers" aria-hidden="true"></pre><pre><code></code></pre></div>
-          <div class="preview-actions"><button class="secondary" id="moreFileLines" hidden>Show more lines</button><button class="secondary" id="attachFileBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg>Attach @file</button></div>
+          <div class="preview-actions"><button class="secondary" id="moreFileLines" hidden data-i18n>Show more lines</button><button class="secondary" id="attachFileBtn" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#plus"/></svg>Attach @file</button></div>
         </section>
       </section>
       <section class="pane" role="tabpanel" id="pane-changes" aria-labelledby="tab-changes" hidden>
@@ -114,7 +130,7 @@
       </section>
       <section class="pane" role="tabpanel" id="pane-ecosystem" aria-labelledby="tab-ecosystem" hidden></section>
       <section class="pane" role="tabpanel" id="pane-done" aria-labelledby="tab-done" hidden>
-        <div class="section-head"><h3>D-one Tasks</h3><button id="refreshDoneBtn" class="icon-btn" aria-label="Refresh tasks"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+        <div class="section-head"><h3 data-i18n>D-one Tasks</h3><button id="refreshDoneBtn" class="icon-btn" aria-label="Refresh tasks"><svg class="ico" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
         <p id="doneStatus"></p><div id="doneTaskList"></div>
       </section>
     </aside>
@@ -122,28 +138,28 @@
   <dialog id="palette" aria-label="Command palette">
     <div class="palette-input"><svg class="ico" aria-hidden="true"><use href="/icons.svg#search"/></svg><input id="paletteQuery" role="combobox" aria-label="Search" aria-autocomplete="list" aria-expanded="true" aria-controls="paletteList" placeholder="Search sessions, messages, #harnesses, actions…" autocomplete="off"><button data-dismiss aria-label="Close palette"><kbd>esc</kbd></button></div>
     <div id="paletteList" role="listbox"></div>
-    <div class="palette-hint"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span></div>
+    <div class="palette-hint"><span data-i18n><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span data-i18n><kbd>↵</kbd> Open</span></div>
   </dialog>
   <dialog class="form-dialog" id="qrModal" aria-labelledby="qrTitle">
-    <div class="section-head"><h2 id="qrTitle">Pair a device</h2><button class="icon-btn" data-dismiss aria-label="Close"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
-    <p id="qrHint"></p><div id="qrBox"></div><code id="lanUrlBox"></code><button class="primary" id="copyLanBtn"><svg class="ico" aria-hidden="true"><use href="/icons.svg#copy"/></svg>Copy pairing link</button>
+    <div class="section-head"><h2 id="qrTitle" data-i18n>Pair a device</h2><button class="icon-btn" data-dismiss aria-label="Close"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <p id="qrHint"></p><div id="qrBox"></div><code id="lanUrlBox"></code><button class="primary" id="copyLanBtn" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#copy"/></svg>Copy pairing link</button>
   </dialog>
   <dialog class="form-dialog" id="editDialog" aria-labelledby="editTitle">
-    <form id="editForm"><h2 id="editTitle"></h2><label id="selectLabel" hidden>Harness<select id="editSelect"></select></label><label id="editLabel"><span></span><input id="editInput" autocomplete="off"></label><p id="editNote" hidden></p><div class="dialog-actions"><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit" id="editSubmit">Save</button></div></form>
+    <form id="editForm"><h2 id="editTitle"></h2><label id="selectLabel" hidden data-i18n>Harness<select id="editSelect"></select></label><label id="editLabel"><span></span><input id="editInput" autocomplete="off"></label><p id="editNote" hidden></p><div class="dialog-actions"><button type="button" data-dismiss data-i18n>Cancel</button><button class="primary" type="submit" id="editSubmit">Save</button></div></form>
   </dialog>
   <dialog class="form-dialog" id="recipeDialog" aria-labelledby="recipeTitle">
     <form id="recipeForm">
       <h2 id="recipeTitle">New recipe</h2>
-      <label id="recipePickerLabel" hidden>Custom recipes<select id="recipePicker"></select></label>
-      <label>Slash command<input id="recipeName" required maxlength="32" autocomplete="off" placeholder="release-notes"></label>
-      <label>Prompt<textarea id="recipePrompt" rows="5" maxlength="4000" required placeholder="Draft release notes from the changes since the last tag."></textarea></label>
+      <label id="recipePickerLabel" hidden data-i18n>Custom recipes<select id="recipePicker"></select></label>
+      <label data-i18n>Slash command<input id="recipeName" required maxlength="32" autocomplete="off" placeholder="release-notes"></label>
+      <label data-i18n>Prompt<textarea id="recipePrompt" rows="5" maxlength="4000" required placeholder="Draft release notes from the changes since the last tag."></textarea></label>
       <p id="recipeError" role="alert"></p>
-      <div class="dialog-actions"><button id="deleteRecipeBtn" type="button" class="danger" hidden>Delete</button><button type="button" data-dismiss>Cancel</button><button class="primary" type="submit">Save recipe</button></div>
+      <div class="dialog-actions"><button id="deleteRecipeBtn" type="button" class="danger" hidden>Delete</button><button type="button" data-dismiss data-i18n>Cancel</button><button class="primary" type="submit" data-i18n>Save recipe</button></div>
     </form>
   </dialog>
   <dialog id="arenaDialog" aria-labelledby="arenaTitle">
     <div class="arena-head"><div class="arena-mark"><svg class="ico" aria-hidden="true"><use href="/icons.svg#studio"/></svg></div>
-      <div><h2 id="arenaTitle">Arena compare</h2><p id="arenaPrompt"></p></div>
+      <div><h2 id="arenaTitle" data-i18n>Arena compare</h2><p id="arenaPrompt"></p></div>
       <small id="arenaProgress"></small><button class="icon-btn" data-dismiss autofocus aria-label="Close arena"><svg class="ico" aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
     <div id="arenaGrid"></div><p id="arenaError" role="status"></p>
   </dialog>

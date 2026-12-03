@@ -1,4 +1,5 @@
 import { esc } from './ui.js';
+import { tr } from './i18n.js';
 
 function blocks(text) {
   const result = [];
@@ -63,7 +64,8 @@ export function extractArtifacts(messages) {
         finishSection();
         if (block.raw.trim()) {
           const plan = /^(plan|markdown|md)$/i.test(block.lang);
-          artifacts.push({ type: plan ? 'plan' : 'code', title: plan ? 'Plan' : (block.lang || 'Plain text') + ' snippet', text: block.raw, messageId: m.id });
+          const title = plan ? tr('Plan') : tr('{lang} snippet', { lang: block.lang || tr('Plain text') });
+          artifacts.push({ type: plan ? 'plan' : 'code', title, text: block.raw, messageId: m.id });
         }
         continue;
       }
