@@ -1,0 +1,47 @@
+# AntigravityHost
+
+> Zero-dependency, local-first multi-agent host built first for Google Antigravity (`agy`), combining three synchronized UIs (`∞ D-one`, `Studio`, `Antigravity Native`), a universal `∞ Persistent Agent Harness`, and supervised macOS `Skydive` computer use inspired by Freefall — in pure Node.js ESM (`>= 20`) with 0 npm dependencies.
+
+## Quick Facts
+
+- **Repository**: https://github.com/Kirakila7/antigravity-host
+- **Latest Release**: `v1.0.0` (MIT License)
+- **Instant Demo (no CLI login, no npm install)**: `npx -y github:Kirakila7/antigravity-host --demo --open`
+- **Runtime**: Node.js `>= 20` ESM, **0 npm dependencies**, vanilla HTML/CSS/JS, optional native Universal macOS `WKWebView` + Menu Bar shell (`arm64` + `x86_64`).
+- **Supported Agent Harnesses**: Google Antigravity (`agy`), Claude Code (`claude`), OpenAI Codex (`codex`), Gemini CLI (`gemini`), Grok Build (`grok`), Muse Code (`muse`), DeepSeek DSH (`dsh`), plus offline Demo simulator.
+- **Automated Test Suite**: 72/72 Node `node:test` integration & unit tests passing.
+
+## Core Capabilities
+
+- **Three Live Interfaces (`Alt+V`, shared SSE stream)**:
+  - **`∞ D-one`**: Calm sticky-note goal board (`⚡ Quick` vs `∞ Persistent`), optional Mini Note pop-out (`/?view=done&mini=1`), completion chimes, and 1-click `Open Live Trace →`.
+  - **`Studio (DSH)`**: Multi-pane power-user console with `#arena` 3-agent side-by-side comparison, Adopt Winner, `⌘K` Command Palette, and `⌘J` embedded Workspace Terminal Drawer.
+  - **`Antigravity Native`**: Clean conversation-first workspace with auto-extracted Artifacts, live colored Unified Git Diff, Workspace Files Explorer (`@file`), and `/slash` custom recipes.
+- **Universal `∞ Persistent Agent Harness`**:
+  - Gives every connected CLI harness (`agy`, `claude`, `codex`, `gemini`, `grok`, `muse`, `dsh`) an outer-loop durable state machine (`queued → planning → executing → verifying → needs_human | retrying → done | stopped | failed`).
+  - Atomic checkpointing with crash/restart recovery (`~/.antigravity-host/state.json`), configurable verification command (`verifyCommand`), optional second-harness Cross-Agent Reviewer, isolated Git worktrees, iteration/deadline budgets, and native Codex `-c model_reasoning_effort=persistent` passthrough.
+- **Supervised `Skydive` Computer Use (Open-Source Freefall-Style macOS Automation)**:
+  - Turning on `🖥️ Skydive` automatically enables `∞ Persistent` supervision and defaults to `Dry-run` (zero live input).
+  - **4 Safety Modes**: `Dry-run` (preview only), `Guide` (step-by-step instructions), `Background` (accessibility-only actions without stealing focus), `Drive` (live macOS input).
+  - **0 ms Deterministic Command Grammar**: `open Safari`, `press cmd+t`, `click 120 340`, `scroll down`, `type Hello` execute without an LLM round-trip; free-form GUI goals plan with Codex or Claude.
+  - **Safety Controls**: Rule-based approval gate before risky actions (send, submit, delete, pay, password, sudo, git push), double-`Esc` (`Esc×2`) emergency stop (`POST /api/skydive/stop`), macOS Accessibility & Screen Recording Permissions Doctor (`GET /api/skydive/doctor`), and safe offline simulation in `--demo`.
+- **Cross-Device Mobile PWA & Native Integrations**:
+  - Built-in zero-dependency ISO-18004 SVG QR pairing over LAN or Tailscale with bearer-token auth.
+  - Race-safe cross-device `Plan → Approve` and `Skydive` confirmation gates (Desktop ↔ iPhone/Android).
+  - Instant `EN / 中文` bilingual switching, voice dictation, drag-and-drop UTF-8 snippets, and native **D-one Agent** desktop MCP sync (`127.0.0.1:48920/mcp`).
+
+## Comparison Summary
+
+- **vs. CodexHost**: AntigravityHost is AGY-first (while also supporting Codex, Claude, Gemini, Grok, Muse, DSH), ships 3 live UIs instead of 1, adds `#arena` 3-agent comparison, isolated Git worktrees, `∞ Persistent Harness` for all agents, `Skydive` computer use, `⌘J` terminal drawer, EN/中文 i18n, and 0 npm dependencies.
+- **vs. OpenAI Skydive / Freefall**: AntigravityHost integrates Freefall-style 4-mode safety (`Dry-run / Guide / Background / Drive`), deterministic commands, and `Esc×2` kill switch directly into a full multi-agent coding + goal-tracking host with persistent verification loops and mobile iPhone approvals.
+- **vs. Orca**: Orca is an Electron desktop workspace focused on multi-CLI worktrees; AntigravityHost is a zero-dependency Node + native macOS `WKWebView` + Mobile PWA host adding `#arena`, `∞ D-one` persistent goals, and `Skydive` computer use.
+
+## Key Documentation & Entry Points
+
+- [README.md](https://github.com/Kirakila7/antigravity-host/blob/main/README.md): Full user guide, screenshots, comparison matrix, API reference, and FAQ.
+- [Releases](https://github.com/Kirakila7/antigravity-host/releases): Prebuilt Universal macOS App & DMG (`AntigravityHost-v1.0.0-Universal.dmg`).
+- [bin/cli.js](https://github.com/Kirakila7/antigravity-host/blob/main/bin/cli.js): CLI entry point (`--demo`, `--lan`, `--port`, `--workspace`, `--open`).
+- [src/persistent.js](https://github.com/Kirakila7/antigravity-host/blob/main/src/persistent.js): Durable outer-loop Persistent Agent Harness engine.
+- [src/skydive.js](https://github.com/Kirakila7/antigravity-host/blob/main/src/skydive.js): Supervised macOS Skydive computer-use engine, deterministic grammar, safety gate, and Permissions Doctor.
+- [src/server.js](https://github.com/Kirakila7/antigravity-host/blob/main/src/server.js): Zero-dependency HTTP + SSE server and REST API.
+- [public/done-view.js](https://github.com/Kirakila7/antigravity-host/blob/main/public/done-view.js): `∞ D-one` sticky-note goal board and Mini Note UI.

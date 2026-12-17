@@ -1,7 +1,7 @@
 {
   "name": "antigravity-host",
   "version": "1.0.0",
-  "description": "AntigravityHost — One local Host for Google Antigravity (agy) + Claude Code, Codex, Grok, Muse, DSH. Desktop Web, Mobile PWA, Native macOS Shell, # parallel delegation, cross-harness handoff, and D-one MCP sync.",
+  "description": "AntigravityHost v1.0 — Zero-dependency local multi-agent Host for Google Antigravity (agy), Claude Code, Codex & Gemini. Three UIs (∞ D-one, Studio, Native), Universal Persistent Harness, supervised Skydive macOS computer use, Mobile PWA, and Universal macOS App.",
   "type": "module",
   "dependencies": {},
   "main": "src/server.js",
@@ -43,7 +43,14 @@
     "macos",
     "local-first",
     "zero-dependencies",
-    "ai-agent"
+    "ai-agent",
+    "persistent-agent",
+    "autonomous-agent",
+    "skydive",
+    "freefall",
+    "computer-use",
+    "openai-skydive-alternative",
+    "d-one"
   ],
   "engines": {
     "node": ">=20.0.0"

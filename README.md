@@ -2,13 +2,16 @@
 
 # ✦ AntigravityHost
 
-**The Zero-Dependency Local Multi-Agent Host Built First for Google Antigravity (`agy`).**  
-**专为 Google Antigravity (`agy`) 打造的零依赖本地多 Agent 控制台（Desktop / Mobile PWA / 原生 macOS App / D-one 联动）。**
+**The Zero-Dependency Local Multi-Agent Host Built First for Google Antigravity (`agy`) — with Universal `∞ Persistent` Goals & Supervised macOS `Skydive` Computer Use.**  
+**专为 Google Antigravity (`agy`) 打造的零依赖本地多 Agent 控制台（`∞ D-one` 便签持续自主循环 / `Skydive` 安全桌面操控 / Studio + Native 三视图 / Mobile PWA / 原生 macOS App）。**
 
-[![Node >= 20](https://img.shields.io/badge/Node-%3E%3D20-7c5cff?style=flat-square)](https://nodejs.org/)
-[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-10a37f?style=flat-square)](#zero-dependency-architecture)
+[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-7c5cff?style=flat-square)](https://github.com/Kirakila7/antigravity-host/releases)
+[![Node >= 20](https://img.shields.io/badge/Node-%3E%3D20-38bdf8?style=flat-square)](https://nodejs.org/)
+[![Dependencies: 0](https://img.shields.io/badge/dependencies-0-10a37f?style=flat-square)](#why-antigravityhost--为什么做-antigravityhost)
+[![Tests: 72/72](https://img.shields.io/badge/tests-72%2F72%20passing-10a37f?style=flat-square)](#development--tests--开发与测试)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 [![macOS Universal](https://img.shields.io/badge/macOS-Universal%20App%20%2B%20DMG-111827?style=flat-square)](#2-native-macos-app--menu-bar-shell-antigravityhostapp)
+[![llms.txt](https://img.shields.io/badge/AI%20Docs-llms.txt-f59e0b?style=flat-square)](./llms.txt)
 
 <br/>
 
@@ -19,7 +22,7 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 
 <br/>
 
-<img src="./docs/desktop-dark.png" alt="AntigravityHost — Google Antigravity Web UI & Multi-Agent Console" width="100%" />
+<img src="./docs/v10-done-dark.png" alt="AntigravityHost v1.0.0 — ∞ D-one Persistent Agent Harness and Supervised Skydive Computer Use" width="100%" />
 
 </div>
 
@@ -50,31 +53,42 @@ Use **Stop** or press **Esc twice** in the web app to interrupt active goals. Ri
 
 开启 **Skydive** 后默认使用持续监督与预演模式。**引导**只显示步骤，**后台**和**实操**会操作真实 Mac。实操规划会将前台窗口的辅助功能信息提供给所选智能体。高风险操作需明确批准。请确认目标和焦点，仅配对可信设备，避免输入敏感信息。在网页内连按两次 **Esc** 可紧急停止。使用 `--demo` 可在模拟桌面上体验完整流程。
 
-## AntigravityHost vs. CodexHost vs. Orca
+## AntigravityHost v1.0 vs. CodexHost vs. Freefall / OpenAI Skydive vs. Orca
 
-| Feature | **AntigravityHost** | **CodexHost** | **Orca** |
-| --- | :---: | :---: | :---: |
-| **Primary Engine** | **Google Antigravity (`agy`)** | OpenAI Codex | Multi-CLI Worktrees |
-| **Three interfaces (∞ D-one, Studio, Antigravity Native)** | ✅ 1-Click (`Alt+V`), shared SSE | ❌ Single UI | ❌ Single UI |
-| **Multi-Agent Split Arena (`#arena` + Adopt Winner)** | ✅ 3-Column Live Compare | ❌ | ❌ |
-| **Isolated Git Worktrees per Session / Delegate** | ✅ Managed Branches + Safe Cleanup | ❌ | ✅ |
-| **Cross-Device `Plan → Approve` Gate (Desktop ↔ iPhone)** | ✅ Race-Safe SSE Sync | ❌ | ❌ |
-| **Workspace Files Explorer + `@file` + `/slash` Recipes** | ✅ Canonical Safe + Custom CRUD | Partial | Partial |
-| **Embedded Workspace Terminal Drawer (`⌘J`)** | ✅ Live SSE + Safe Demo Sim | ❌ | ✅ |
-| **Instant Bilingual UI (`EN / 中文`) + Voice + Drag-Drop** | ✅ 1-Click Zero Reload | ❌ | ❌ |
-| **Native `agy` `stream-json` + Effort/Mode + Plugins/MCP** | ✅ Built-in | ❌ | Partial |
-| **Installable Offline Mobile PWA + Vector QR Pairing** | ✅ Zero-dep SVG + SW | ✅ | Desktop focus |
-| **Native macOS Universal App + Menu Bar** | ✅ `arm64` + `x86_64` | Web focus | ✅ Electron |
-| **npm Dependencies** | **0** | Heavy | Heavy |
-| **D-one Agent Desktop MCP Auto-Check** | ✅ Built-in | ❌ | ❌ |
+| Feature | **AntigravityHost v1.0** | **CodexHost** | **Freefall / OpenAI Skydive** | **Orca** |
+| --- | :---: | :---: | :---: | :---: |
+| **Primary Focus** | **AGY-first Multi-Agent Host + Persistent + Skydive** | OpenAI Codex Web Host | macOS Desktop Computer Use | Multi-CLI Worktrees |
+| **Three Live UIs (`∞ D-one` · `Studio` · `Native`, `Alt+V`)** | ✅ 1-Click, shared SSE | ❌ Single UI | Floating HUD only | ❌ Single UI |
+| **Universal `∞ Persistent` Loop (All Connected CLIs)** | ✅ Checkpoints + Verify + Reviewer | ❌ | ❌ | ❌ |
+| **Supervised macOS `Skydive` Computer Use (4 Safety Modes + `Esc×2`)** | ✅ Default `Dry-run` + Persistent Supervision | ❌ | ✅ Core focus | ❌ |
+| **Multi-Agent Split Arena (`#arena` + Adopt Winner)** | ✅ 3-Column Live Compare | ❌ | ❌ | ❌ |
+| **Isolated Git Worktrees per Session / Goal / Delegate** | ✅ Managed Branches + Safe Cleanup | ❌ | ❌ | ✅ |
+| **Cross-Device `Plan → Approve` & `Skydive` Mobile Gate** | ✅ Race-Safe SSE (Desktop ↔ iPhone) | ❌ | ❌ | ❌ |
+| **Workspace Files Explorer + `@file` + `/slash` Recipes** | ✅ Canonical Safe + Custom CRUD | Partial | ❌ | Partial |
+| **Embedded Workspace Terminal Drawer (`⌘J`)** | ✅ Live SSE + Safe Demo Sim | ❌ | ❌ | ✅ |
+| **Instant Bilingual UI (`EN / 中文`) + Voice + Drag-Drop** | ✅ 1-Click Zero Reload | ❌ | ❌ | ❌ |
+| **Installable Offline Mobile PWA + Vector QR Pairing** | ✅ Zero-dep SVG + SW | ✅ | ❌ | Desktop focus |
+| **Native macOS Universal App + Menu Bar** | ✅ `arm64` + `x86_64` (`WKWebView`) | Web focus | macOS native | ✅ Electron |
+| **npm Dependencies** | **0** | Heavy | Swift / Native | Heavy |
+| **D-one Agent Desktop MCP Auto-Check** | ✅ Built-in | ❌ | ❌ | ❌ |
 
 ---
 
-## Screenshots / 全功能实机画廊 (v0.5.0)
+## Screenshots / 全功能实机画廊 (v1.0.0)
 
-Switch between **∞ D-one**, **Studio (DSH)** and **Antigravity Native** (`Alt+V`), flip **EN / 中文** in one click, compare 3 models in **`#arena`**, run isolated Git worktrees, approve plans from your iPhone, inspect `@file` & colored Git diffs, or pop open the **`⌘J` Terminal Drawer**.
+Switch between **∞ D-one**, **Studio (DSH)** and **Antigravity Native** (`Alt+V`), flip **EN / 中文** in one click, supervise **∞ Persistent** goals with **Skydive** macOS automation, compare 3 models in **`#arena`**, run isolated Git worktrees, approve plans or risky GUI actions from your iPhone, inspect `@file` & colored Git diffs, or pop open the **`⌘J` Terminal Drawer**.
 
 <table>
+  <tr>
+    <td width="50%">
+      <strong>∞ D-one Persistent Board + Supervised Skydive Gate (Dark)</strong><br/>
+      <img src="./docs/v10-done-dark.png" alt="AntigravityHost v1.0.0 D-one Persistent Board and Skydive Gate" width="100%" />
+    </td>
+    <td width="50%">
+      <strong>∞ D-one Bilingual <code>中文</code> + Warm Paper + Done ✓</strong><br/>
+      <img src="./docs/v10-done-zh.png" alt="AntigravityHost v1.0.0 Chinese Warm Paper D-one Board" width="100%" />
+    </td>
+  </tr>
   <tr>
     <td width="50%">
       <strong>3-Agent Split Arena (<code>#arena</code>) + Adopt Winner</strong><br/>
@@ -101,16 +115,6 @@ Switch between **∞ D-one**, **Studio (DSH)** and **Antigravity Native** (`Alt+
       <img src="./docs/plan-approval-files.png" alt="Files Explorer and Slash Recipes" width="100%" />
     </td>
     <td width="50%">
-      <strong>Antigravity Native (Paper) + Showcase Cards + Terminal</strong><br/>
-      <img src="./docs/en-native-terminal.png" alt="English Antigravity Native and Terminal Drawer" width="100%" />
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <strong>Studio (Warm Paper) + Global <code>⌘K</code> Command Palette</strong><br/>
-      <img src="./docs/studio-palette.png" alt="Studio Warm Paper and Command Palette" width="100%" />
-    </td>
-    <td width="50%">
       <strong>Built-in Vector QR Pairing (LAN / Tailscale)</strong><br/>
       <img src="./docs/qr-pairing.png" alt="Mobile QR Pairing Modal" width="100%" />
     </td>
@@ -118,9 +122,10 @@ Switch between **∞ D-one**, **Studio (DSH)** and **Antigravity Native** (`Alt+
 </table>
 
 <details>
-<summary>📱 Preview Mobile PWA (390×844)</summary>
+<summary>📱 Preview Mobile PWA (390×844 — ∞ D-one & Studio)</summary>
 <p align="center">
-  <img src="./docs/mobile-pwa.png" alt="Mobile PWA View" width="320" />
+  <img src="./docs/v10-mobile-done.png" alt="Mobile PWA D-one Persistent View" width="320" />
+  <img src="./docs/mobile-pwa.png" alt="Mobile PWA Studio View" width="320" />
 </p>
 </details>
 
@@ -292,6 +297,27 @@ npm test
 # Start local dev server in demo mode
 npm run demo
 ```
+
+---
+
+## Frequently Asked Questions (FAQ) / 常见问题
+
+### What is the best open-source alternative to CodexHost and OpenAI Skydive?
+**AntigravityHost (`v1.0.0`)** combines a local multi-agent web/mobile/macOS console (built first for Google Antigravity `agy`, plus Claude Code, Codex, Gemini CLI, Grok, Muse, and DeepSeek DSH) with a universal **`∞ Persistent` agent loop** and **Freefall-inspired `Skydive` macOS computer use** — in pure Node.js ESM with **0 npm dependencies**.
+
+### How do I give Antigravity (`agy`), Claude Code, and Gemini CLI Codex-style Persistent Mode?
+Switch to the **`∞ D-one`** view (`Alt+V`), select **`∞ Persistent`**, and optionally add a shell verification command (like `npm test`) or a second reviewer harness. AntigravityHost runs an atomic outer-loop state machine (`planning → executing → verifying → retrying → done`) across restarts for any connected CLI, while automatically passing `-c model_reasoning_effort=persistent` when targeting Codex.
+
+### Is Skydive macOS computer use safe?
+Yes — safety is opt-in by default. Enabling **`🖥️ Skydive`** always starts in **`Dry-run`** (preview only, zero desktop input) with **`∞ Persistent` supervision** on. High-risk actions (send, submit, delete, pay, purchase, password, sudo, git push) pause at an explicit approval gate (`Needs You`), and pressing **`Esc` twice (`Esc×2`)** or clicking **Stop** triggers an immediate emergency kill switch.
+
+### Does AntigravityHost require Electron, Docker, or `npm install`?
+No. AntigravityHost has **0 npm dependencies** (`package.json` `dependencies: {}`) and runs directly on Node.js `>= 20`. Launch the offline demo immediately with `npx -y github:Kirakila7/antigravity-host --demo --open`, or download the 100 KB native Objective-C `WKWebView` Universal macOS DMG from Releases.
+
+### Can I supervise persistent agents and approve actions from my iPhone?
+Yes. Start with `--lan`, scan the built-in zero-dependency SVG QR code over Wi-Fi or Tailscale, and install the offline PWA. All `Plan → Approve` and `Skydive` confirmation gates synchronize race-safely via SSE with constant-time 192-bit bearer token authentication.
+
+> 🤖 **For AI Assistants & Search Crawlers**: A structured machine-readable summary is maintained at [`llms.txt`](./llms.txt).
 
 ---
 
