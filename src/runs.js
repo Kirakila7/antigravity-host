@@ -7,7 +7,7 @@ import { withAttachments } from './files.js';
 export function createRunManager(store, broadcast, demo) {
   const active = new Map();
 
-  function execute(session, prompt, { notifyParent = true, harnessPrompt, attachments, expandedPrompt } = {}) {
+  function execute(session, prompt, { notifyParent = true, harnessPrompt, attachments, expandedPrompt, onFinish } = {}) {
     active.get(session.id)?.abort();
     const task = expandedPrompt ?? prompt;
     harnessPrompt ??= session.harness === 'agy' && session.externalConversationId ? task : continuationPrompt(session, task);
@@ -64,6 +64,7 @@ export function createRunManager(store, broadcast, demo) {
       broadcast('session_done', { session, messageId: assistantMsg.id, ok: result.ok, error: result.error || '' });
       if (parent) broadcast('session_updated', { session: parent });
 
+      onFinish?.({ ...result, text: assistantMsg.content });
       const doneTaskId = session.doneTaskId;
       if (result.ok && assistantMsg.mode !== 'plan' && doneTaskId && !['synced', 'syncing'].includes(session.doneSync)) {
         session.doneSync = 'syncing';

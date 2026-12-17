@@ -8,6 +8,7 @@ import { createComposerContext } from './composer-context.js';
 import { createTerminal } from './terminal.js';
 import { bindShell, getLanguage, locales, setLanguage, tr } from './i18n.js';
 import { createAlerts } from './alerts.js';
+import { createDoneView } from './done-view.js';
 import { activity, estimateNote, statsText } from './telemetry.js';
 
 const root = document.documentElement;
@@ -20,6 +21,12 @@ if (url.searchParams.has('token')) {
 }
 const state = { sessions: [], workspaces: [], workspace: '', activeId: null, harnesses: {}, recipes: [], boot: null, demo: false };
 const active = () => state.sessions.find(s => s.id === state.activeId);
+let traceView = root.dataset.view === 'native' ? 'native' : 'studio';
+const doneView = createDoneView(state, {
+  openTrace(id) { setView(traceView); chooseSession(id); },
+  showBoard: () => setView('done'),
+  changeWorkspace: () => $('#switchWsBtn').click(),
+});
 const draftKey = () => state.activeId || 'new:' + state.workspace;
 const defaults = { harness: 'agy', mode: 'auto', effort: 'high', sandbox: true };
 const harnessDrafts = new Map();
@@ -42,7 +49,7 @@ const activeTab = () => pref('tab_' + root.dataset.view, root.dataset.view === '
 const currentWorkspace = () => active()?.workspace || state.workspace;
 const composerMenu = createComposerMenu(state, currentWorkspace, composerChanged);
 const context = createComposerContext(draftKey, composerChanged);
-const terminal = createTerminal(state, currentWorkspace);
+const terminal = createTerminal(state, () => root.dataset.view === 'done' ? state.workspace : currentWorkspace());
 const inspector = createInspector(state, active, openSession, file => { closeDrawer(); composerMenu.attach(file); });
 const alerts = createAlerts(chooseSession);
 // A revision draft can outlive a language change or a page reload.
@@ -83,7 +90,8 @@ function syncComposer() {
   $('#harnessSelect').value = harness;
   $('#modeSelect').value = revisionId() ? 'plan' : settings.mode;
   $('#modeSelect').disabled = Boolean(revisionId());
-  $('#effortSelect').value = settings.effort;
+  $('#effortSelect').querySelector('[value="persistent"]').hidden = harness !== 'codex';
+  $('#effortSelect').value = settings.effort === 'persistent' && harness !== 'codex' ? 'high' : settings.effort;
   $('#sandboxBtn').innerHTML = icon(settings.sandbox ? 'lock' : 'unlock');
   $('#sandboxBtn').setAttribute('aria-pressed', String(settings.sandbox));
   $('#sandboxBtn').title = tr(settings.sandbox ? 'Antigravity CLI sandbox on' : 'Antigravity CLI sandbox off');
@@ -98,6 +106,7 @@ function syncComposer() {
   syncSendButton();
 }
 function renderThread(withMessages = true) {
+  doneView.render();
   const s = active();
   $('#activeTitle').textContent = s ? sessionTitle(s) : (root.dataset.view === 'native' ? tr('New conversation') : tr('New session'));
   $('#threadWorkspace').textContent = s?.worktree ? s.worktree.branch + (s.worktree.released ? ' · ' + tr('removed') : '') : baseName(currentWorkspace());
@@ -112,7 +121,7 @@ function renderThread(withMessages = true) {
 }
 function acknowledge() {
   const s = active();
-  if (!s?.unread || document.hidden || acknowledging.has(s.id)) return;
+  if (!s?.unread || document.hidden || root.dataset.view === 'done' || acknowledging.has(s.id)) return;
   acknowledging.add(s.id);
   api('/api/sessions/' + s.id, 'PATCH', { unread: false }).then(() => {
     acknowledging.delete(s.id);
@@ -122,6 +131,7 @@ function acknowledge() {
   }).catch(err => { acknowledging.delete(s.id); notify(err.message); });
 }
 function chooseSession(id, messageId, workspace = state.workspace) {
+  if (id && root.dataset.view === 'done') setView(traceView);
   const s = state.sessions.find(s => s.id === id);
   if (id && !s) return;
   if (state.activeId !== id || (!id && state.workspace !== workspace)) {
@@ -182,7 +192,7 @@ async function switchWorkspace(path) {
   const res = await api('/api/workspaces', 'POST', { path });
   state.workspaces = res.workspaces;
   const recent = state.sessions.filter(s => (s.projectWorkspace || s.workspace) === res.activeWorkspace).sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  chooseSession(recent?.id || null, null, res.activeWorkspace);
+  chooseSession(root.dataset.view === 'done' ? null : recent?.id || null, null, res.activeWorkspace);
 }
 function closePopovers() {
   composerMenu.close();
@@ -225,6 +235,10 @@ document.querySelectorAll('[data-close-drawer]').forEach(btn => btn.onclick = cl
 narrow.addEventListener('change', closeDrawer);
 
 function preferences() {
+  const drawer = $('#terminalDrawer');
+  const container = root.dataset.view === 'done' ? document.body : $('#main');
+  if (drawer.parentElement !== container) container.append(drawer);
+  terminal.paint();
   document.querySelectorAll('[data-view-choice]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.viewChoice === root.dataset.view)));
   $('#langBtn').setAttribute('aria-pressed', String(getLanguage() === 'zh'));
   $('#terminalBtn').title = tr('Workspace terminal') + ' · ' + terminalShortcut;
@@ -234,13 +248,24 @@ function preferences() {
   $('#surfaceBtn').setAttribute('aria-pressed', String(root.dataset.surface === 'mica'));
   document.querySelector('meta[name=theme-color]').content = paper ? '#f3f0e9' : root.dataset.view === 'native' ? '#101012' : '#12131b';
 }
-function setView(view = root.dataset.view === 'studio' ? 'native' : 'studio') {
+const nextView = { done: 'studio', studio: 'native', native: 'done' };
+function setView(view = nextView[root.dataset.view]) {
+  closeDrawer();
+  closePopovers();
+  if (view !== 'done') traceView = view;
   root.dataset.view = view;
-  savePref('view', view);
+  if (!root.dataset.mini) savePref('view', view);
+  const address = new URL(location.href);
+  if (address.searchParams.has('view')) {
+    address.searchParams.set('view', view);
+    history.replaceState(null, '', address);
+  }
+  doneView.render();
   preferences();
   sidebar();
   if (!active()) $('#activeTitle').textContent = view === 'native' ? tr('New conversation') : tr('New session');
   timeline.markTurn();
+  acknowledge();
   inspector.select(activeTab());
 }
 function toggleTheme() {
@@ -533,7 +558,7 @@ const palette = createPalette(state, () => [
   { label: tr('Compare side-by-side') + ' · #arena', glyph: 'studio', run: () => insertHarness('arena') },
   ...(active() ? ['md', 'json'].map(format => ({ label: format === 'md' ? tr('Export Markdown') : tr('Export JSON'),
     glyph: 'file', run: () => downloadTranscript(state.activeId, format) })) : []),
-  { label: tr('Switch UI Mode'), detail: root.dataset.view === 'studio' ? 'Antigravity Native · Alt+V' : 'Studio · Alt+V', glyph: 'studio', run: () => setView() },
+  { label: tr('Switch UI Mode'), detail: { studio: 'Antigravity Native', native: '∞ D-one', done: 'Studio' }[root.dataset.view] + ' · Alt+V', glyph: 'studio', run: () => setView() },
   { label: tr('Toggle Dark / Paper Theme'), glyph: 'sun', run: toggleTheme },
   { label: tr('Toggle Flat / Mica Floating Surface'), detail: tr('Studio surface'), glyph: 'layers', run: () => {
     toggleSurface();
@@ -638,7 +663,9 @@ function connect() {
   const on = (event, fn) => source.addEventListener(event, e => fn(JSON.parse(e.data)));
   source.onerror = () => connection(false);
   on('ready', () => connection(true));
+  for (const event of ['goal_created', 'goal_updated', 'goal_deleted']) on(event, doneView.update);
   on('snapshot', data => {
+    doneView.snapshot(data.goals);
     state.sessions = data.sessions;
     state.workspaces = data.workspaces;
     state.recipes = data.recipes;
@@ -693,6 +720,8 @@ async function boot() {
     input.value = sessionStorage.getItem('agy_draft_' + draftKey()) || '';
     const options = Object.values(state.harnesses).map(h => `<option value="${esc(h.id)}">${esc(h.short)}</option>`).join('');
     $('#harnessSelect').innerHTML = $('#editSelect').innerHTML = options;
+    doneView.init(options);
+    doneView.snapshot(b.goals);
     context.paint();
     $('#version').textContent = 'v' + b.version;
     preferences(); syncDrawer(); sidebar(); renderThread(); inspector.select(activeTab()); connect();

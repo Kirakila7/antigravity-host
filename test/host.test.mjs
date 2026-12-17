@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { arenaTargets, parseDelegation, buildHandoffPrompt } from '../src/delegation.js';
-import { harnessEvents, parseStreamJsonLine } from '../src/adapters.js';
+import { buildCliCommand, harnessEvents, parseStreamJsonLine } from '../src/adapters.js';
+import { createSkydive, normalizeAction, parseSkydiveCommand, requiresApproval } from '../src/skydive.js';
+import { createPersistentEngine } from '../src/persistent.js';
 import { parseAgyPlugins } from '../src/discovery.js';
 import { generateQrMatrix, generateQrSvg } from '../src/qr.js';
 import { activity, turnStats } from '../public/telemetry.js';
@@ -1559,4 +1561,351 @@ test('one-click demo fixture supports real worktrees and README review when laun
   assert.equal((await lookup('worktrees', sample)).body.workspace, sample);
   fs.writeFileSync(path.join(workspace, 'README.md'), 'Original project');
   assert.equal((await lookup('review')).body.workspace, workspace);
+});
+
+async function waitForGoal(host, id, phase) {
+  const deadline = Date.now() + 20000;
+  while (host.store.getGoal(id).phase !== phase) {
+    const goal = host.store.getGoal(id);
+    assert.ok(Date.now() < deadline && goal.phase !== 'needs_human', goal.pendingQuestion || goal.phase);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+
+async function startGoal(request, fields) {
+  const created = await request('/api/goals', 'POST', { prompt: 'Preserve loaded settings', ...fields });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { goal } = created.body;
+  assert.equal(goal.phase, 'queued');
+  const route = '/api/goals/' + goal.id;
+  const started = await request(route + '/start', 'POST');
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.goal.phase, 'planning');
+  return { id: goal.id, route, goal };
+}
+
+test('persistent demo reuses an isolated Codex session, verifies, retries and saves the final checkpoint', async t => {
+  const { host, request, dataDir, workspace } = await fixture(t);
+  initRepo(workspace);
+  const { goal, id, route } = await startGoal(request, {
+    workspace, mode: 'persistent', harness: 'codex', isolatedWorktree: true,
+    reviewerHarness: 'claude', doneCriteria: 'Saved flags survive', verifyCommand: 'git status',
+  });
+  assert.equal(goal.maxIterations, 5);
+  assert.equal(goal.deadlineMinutes, 60);
+  assert.equal((await request(route + '/start', 'POST')).status, 409);
+  assert.equal((await request(route, 'DELETE')).status, 409);
+  await waitForGoal(host, id, 'done');
+  const saved = new HostStore(dataDir).getGoal(id);
+  assert.equal(saved.iteration, 2);
+  assert.ok(Date.parse(saved.deadlineAt) > Date.parse(saved.startedAt));
+  assert.ok(saved.worktreePath && saved.worktreePath !== goal.workspace);
+  assert.equal(host.store.getSession(saved.sessionId).workspace, saved.worktreePath);
+  assert.equal(host.store.getSession(saved.sessionId).effort, 'persistent');
+  assert.match(saved.lastVerifyOutput, /PASS.*[\s\S]+claude/);
+  const phases = saved.checkpoints.map(entry => entry.phase);
+  assert.deepEqual([...new Set(phases)], ['queued', 'planning', 'executing', 'verifying', 'retrying', 'done']);
+  assert.deepEqual(saved.checkpoints.filter(entry => entry.phase === 'executing').map(entry => entry.sessionId), [saved.sessionId, saved.sessionId]);
+  const turns = host.store.getSession(saved.sessionId).messages.filter(message => message.role === 'user');
+  assert.equal(turns.length, 2);
+  assert.match(turns[1].content, /Round-trip test lost/);
+  assert.equal((await request(route + '/resume', 'POST')).status, 409);
+});
+
+test('persistent budget gate allows a human note and a fresh budget in the same session', async t => {
+  const { host, request } = await fixture(t);
+  const { id, route } = await startGoal(request, { mode: 'persistent', maxIterations: 1 });
+  await waitFor(() => host.store.getGoal(id).phase === 'needs_human');
+  const gate = host.store.getGoal(id);
+  assert.match(gate.pendingQuestion, /Verification failed/);
+  assert.equal(gate.iteration, 1);
+  assert.equal((await request(route + '/resume', 'POST', { note: 'Retain old values.' })).status, 200);
+  await waitFor(() => host.store.getGoal(id).phase === 'done');
+  assert.equal(host.store.getGoal(id).sessionId, gate.sessionId);
+  assert.match(host.store.getSession(gate.sessionId).messages.filter(message => message.role === 'user').at(-1).content, /Retain old values/);
+});
+
+test('workspace verification uses the bounded live terminal and only passes after the failed check is repaired', async t => {
+  const { host, workspace } = await fixture(t);
+  const { store } = host;
+  const session = store.createSession({ workspace });
+  const terminal = createExecManager();
+  t.after(() => terminal.close());
+  const prompts = [];
+  const engine = createPersistentEngine({
+    store, broadcast() {}, terminal, activeRuns: new Map(), preparing: new Set(),
+    prepare: async () => session, validate: async () => workspace,
+    execute(target, prompt, { onFinish }) {
+      prompts.push(prompt);
+      if (prompts.length === 2) fs.writeFileSync(path.join(target.workspace, 'fixed.txt'), 'ok');
+      onFinish({ ok: true, text: 'Checked settings' });
+    },
+  });
+  const goal = engine.create({ prompt: 'Repair a test', mode: 'persistent', verifyCommand: 'test -f fixed.txt || (echo missing && exit 1)' });
+  engine.launch(goal.id, 'start');
+  await engine.wait(goal.id);
+  assert.equal(engine.get(goal.id).phase, 'done');
+  assert.match(prompts[1], /missing/);
+  assert.equal(prompts.length, 2);
+});
+
+test('goal recovery never relaunches an interrupted run and rolls back failed checkpoint writes', async t => {
+  const { host, dataDir, request } = await fixture(t);
+  const { goal } = (await request('/api/goals', 'POST', { prompt: 'Recover', mode: 'persistent' })).body;
+  const session = host.store.createSession({});
+  host.store.checkpointGoal(goal.id, { iteration: 2, phase: 'executing', sessionId: session.id }, 'Before input');
+  const restarted = new HostStore(dataDir);
+  const recovered = restarted.getGoal(goal.id);
+  assert.equal(recovered.phase, 'needs_human');
+  assert.match(recovered.pendingQuestion, /restarted/);
+  assert.equal(recovered.checkpoints.at(-2).summary, 'Before input');
+  assert.equal(recovered.iteration, 2);
+  assert.equal(restarted.getSession(session.id).messages.length, 0);
+  assert.deepEqual(new HostStore(dataDir).getGoal(goal.id), recovered);
+  restarted.save = () => { throw new Error('No space'); };
+  assert.throws(() => restarted.checkpointGoal(goal.id, { phase: 'done' }, 'Never'), /No space/);
+  assert.equal(restarted.getGoal(goal.id), recovered);
+});
+
+test('pause and deadline abort even in-flight runs without a late success', async t => {
+  const { host, request } = await fixture(t);
+  const { id, route } = await startGoal(request, { mode: 'persistent' });
+  await waitFor(() => host.store.getGoal(id).phase === 'executing');
+  assert.equal((await request(route + '/pause', 'POST')).body.goal.phase, 'needs_human');
+  const timed = await startGoal(request, { mode: 'persistent', deadlineMinutes: .002 });
+  await waitFor(() => host.store.getGoal(timed.id).phase === 'needs_human');
+  assert.equal(host.store.getGoal(timed.id).gate, 'deadline');
+  assert.equal(host.store.getGoal(id).gate, 'paused');
+  assert.equal(host.store.getSession(host.store.getGoal(id).sessionId).messages.at(-1).status, 'stopped');
+});
+
+test('persistent CLI effort is Codex-only and coexists with sandbox policy', () => {
+  for (const fields of [{ effort: 'persistent', mode: 'accept-edits' }, { mode: 'persistent' }]) {
+    const { args } = buildCliCommand('codex', 'codex', 'goal', fields);
+    assert.deepEqual(args.slice(2, 4), ['-c', 'model_reasoning_effort=persistent']);
+    if (fields.effort) assert.ok(args.includes('workspace-write'));
+  }
+  for (const harness of ['agy', 'claude', 'gemini', 'grok', 'muse', 'dsh']) {
+    assert.ok(!buildCliCommand(harness, harness, 'goal', {}).args.includes('model_reasoning_effort=persistent'));
+  }
+});
+
+test('two SSE clients receive create, update and delete, with goals in reconnect snapshots', async t => {
+  const { host, request } = await fixture(t);
+  const streams = await Promise.all([listenEvents(host), listenEvents(host)]);
+  t.after(() => streams.forEach(stream => stream.close()));
+  const { goal } = (await request('/api/goals', 'POST', { prompt: 'Synchronize' })).body;
+  const route = '/api/goals/' + goal.id;
+  assert.equal((await request(route, 'PATCH', { title: 'Changed' })).status, 200);
+  assert.equal((await request('/api/goals')).body.goals[0].title, 'Changed');
+  const reconnect = await listenEvents(host);
+  await reconnect.next();
+  assert.equal((await reconnect.next()).data.goals[0].title, 'Changed');
+  reconnect.close();
+  assert.equal((await request(route, 'DELETE')).status, 200);
+  for (const stream of streams) {
+    const messages = [];
+    while (messages.length < 3) {
+      const message = await stream.next();
+      if (message.event.startsWith('goal_')) messages.push(message);
+    }
+    assert.deepEqual(messages.map(entry => entry.event), ['goal_created', 'goal_updated', 'goal_deleted']);
+    assert.equal(messages[1].data.goal.title, 'Changed');
+    assert.equal(messages[2].data.id, goal.id);
+  }
+});
+
+test('goals and computer use enforce origin, pairing, workspace and immutable control fields', async t => {
+  const { host, request, tmp } = await fixture(t);
+  for (const route of ['/api/goals', '/api/skydive/action', '/api/skydive/stop']) {
+    const response = await fetch('http://127.0.0.1:' + host.port + route, { method: 'POST', headers: { Origin: 'https://elsewhere.invalid' } });
+    assert.equal(response.status, 403);
+  }
+  for (const fields of [{ workspace: tmp }, { maxIterations: 0 }, { deadlineMinutes: -1 }, { harness: 'unknown' }, { safetyMode: 'always' }]) {
+    assert.equal((await request('/api/goals', 'POST', { prompt: 'Check', ...fields })).status, 400);
+  }
+  const { goal } = (await request('/api/goals', 'POST', { prompt: 'Check' })).body;
+  assert.equal((await request('/api/goals/' + goal.id, 'PATCH', { phase: 'done' })).status, 400);
+  const status = await new Promise(resolve => http.get({ hostname: '127.0.0.1', port: host.port, path: '/api/goals', headers: { Host: 'external.invalid' } }, res => resolve(res.statusCode)));
+  assert.equal(status, 401);
+});
+
+test('Skydive parses deterministic actions, validates input and gates risky commands in every mode', () => {
+  assert.deepEqual(parseSkydiveCommand('open Safari'), { type: 'open_app', app: 'Safari' });
+  assert.deepEqual(parseSkydiveCommand('press cmd+t'), { type: 'press', key: 'cmd+t' });
+  assert.deepEqual(parseSkydiveCommand('double click 10 20'), { type: 'double_click', x: 10, y: 20 });
+  assert.deepEqual(parseSkydiveCommand('scroll down'), { type: 'scroll', direction: 'down', amount: 3 });
+  assert.deepEqual(parseSkydiveCommand('type Hello world'), { type: 'type', text: 'Hello world' });
+  assert.equal(parseSkydiveCommand('unrecognized'), null);
+  for (const command of ['open /tmp/demo', 'press cmd+badkey', 'wait 30000', 'click -1 999']) assert.throws(() => normalizeAction(command));
+  for (const mode of ['dry-run', 'guide', 'drive', 'background']) {
+    for (const risk of ['send', 'submit', 'delete', 'purchase', 'pay', 'password', 'sudo', 'git push', '发送', '支付']) {
+      assert.ok(requiresApproval(normalizeAction('type ' + risk), '', mode));
+    }
+    assert.ok(requiresApproval(normalizeAction('press cmd+enter'), '', mode));
+  }
+});
+
+test('dry-run and guide have no input, with explicit approval required even for direct simulated actions', async t => {
+  const local = createSkydive();
+  const signal = new AbortController().signal;
+  const action = normalizeAction('click 15 22');
+  for (const mode of ['dry-run', 'guide']) {
+    const result = await local.perform(action, mode, signal);
+    assert.equal(result.preview, true);
+    assert.match(result.instruction, /15 22/);
+  }
+  await assert.rejects(local.perform(normalizeAction('type delete'), 'dry-run', signal), /approval/);
+  local.close();
+  const { host, request } = await fixture(t);
+  const run = command => request('/api/skydive/action', 'POST', { command, approved: true });
+  const first = await run('open Safari');
+  assert.equal(first.body.mode, 'dry-run');
+  assert.equal(first.body.simulated, true);
+  for (const risk of ['send', 'delete', 'pay', 'password', 'git push']) {
+    const { body } = await run('type ' + risk);
+    assert.equal(body.phase, 'needs_human');
+    assert.equal(body.goal.lastAction, undefined);
+    const route = '/api/goals/' + body.goalId;
+    assert.equal((await request(route + '/resume', 'POST')).status, 409);
+    assert.equal((await request(route, 'PATCH', { safetyMode: 'drive' })).status, 400);
+    assert.equal((await request(route + '/approve', 'POST', { decision: 'reject' })).body.goal.phase, 'stopped');
+    assert.equal(host.store.getGoal(body.goalId).pendingAction, null);
+  }
+});
+
+test('offline Skydive observes, pauses for mobile approval, checks the screen and never sends real input', async t => {
+  const { host, request } = await fixture(t);
+  const doctor = (await request('/api/skydive/doctor')).body;
+  assert.ok(doctor.demo && doctor.ok && doctor.screenRecording && doctor.accessibility);
+  assert.equal(doctor.links.accessibility, 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+  assert.equal(doctor.links.screenRecording, 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+  const { goal, route, id } = await startGoal(request, { skydive: true, prompt: 'Prepare a report.' });
+  assert.equal(goal.mode, 'persistent');
+  assert.equal(goal.safetyMode, 'dry-run');
+  await waitFor(() => host.store.getGoal(id).phase === 'needs_human');
+  const gate = host.store.getGoal(id);
+  assert.equal(gate.pendingQuestion, 'Confirm sending summary?');
+  assert.equal(gate.pendingAction.type, 'click');
+  const frames = 'http://127.0.0.1:' + host.port + '/api/skydive/frames/';
+  const res = await fetch(frames + gate.frameId);
+  assert.match(res.headers.get('content-type'), /svg/);
+  assert.match(await res.text(), /Demo/);
+  assert.equal((await fetch(frames + '..%2fstate.json')).status, 404);
+  assert.equal((await request(route + '/approve', 'POST', { decision: 'approve' })).status, 200);
+  await waitFor(() => host.store.getGoal(id).phase === 'done');
+  const finished = host.store.getGoal(id);
+  assert.match(finished.lastVerifyOutput, /verify_screen/);
+  assert.ok(finished.lastAction.simulated);
+  assert.match(await (await fetch(frames + finished.frameId)).text(), /Summary sent/);
+  const history = finished.checkpoints.map(entry => entry.summary).join('\n');
+  for (const step of ['open_app', 'ax_inspect', 'click', 'type', 'verify_screen']) assert.ok(history.includes(step));
+  assert.equal(history.match(/Send summary/g).length, 2);
+  assert.equal((await request(route + '/approve', 'POST', { decision: 'approve' })).status, 409);
+});
+
+test('emergency stop aborts Skydive and agent loops and blocks late or repeated actions', async t => {
+  const { host, request } = await fixture(t);
+  const normal = await startGoal(request, { mode: 'persistent' });
+  const session = host.store.createSession({});
+  const sky = await startGoal(request, { skydive: true, sessionId: session.id, safetyMode: 'drive', prompt: 'Review mail' });
+  await waitFor(() => host.store.getGoal(sky.id).phase === 'executing');
+  const result = await request('/api/skydive/stop', 'POST');
+  assert.deepEqual(result.body.stopped.sort(), [normal.id, sky.id].sort());
+  await new Promise(resolve => setTimeout(resolve, 400));
+  for (const { id, route } of [normal, sky]) {
+    assert.equal(host.store.getGoal(id).phase, 'stopped');
+    assert.equal((await request(route + '/resume', 'POST')).status, 409);
+  }
+  assert.equal(host.store.getGoal(sky.id).sessionId, session.id);
+  assert.deepEqual((await request('/api/skydive/stop', 'POST')).body.stopped, []);
+});
+
+test('D-one and Skydive bilingual shell and action labels are present in both catalogs', () => {
+  const source = fs.readFileSync(new URL('../public/done-view.js', import.meta.url), 'utf8');
+  const keys = [...source.matchAll(/(?:tr\(|button\('[a-z]+', )'([^']+)'/g)].map(match => match[1]);
+  keys.push('∞ Persistent', '⚡ Quick', 'Guide', 'Drive', 'Background', 'Dry-run', 'Done criteria', 'Running ∞', 'Needs You');
+  for (const key of keys) assert.ok(en[key] && zh[key], key);
+  assert.deepEqual(Object.keys(en), Object.keys(zh));
+});
+
+test('a separate reviewer can veto a passing command and the target receives feedback in the same checkout', async t => {
+  const { host, tmp, workspace, request, calls } = await recordingHost(t);
+  const reviewer = path.join(tmp, 'bin', 'claude');
+  fs.writeFileSync(reviewer, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    "const pass = fs.existsSync('reviewed');",
+    "fs.writeFileSync('reviewed', JSON.stringify(process.argv.slice(2)));",
+    "console.log(JSON.stringify({ type: 'result', result: pass ? 'PASS' : 'FAIL missing fixture' }));",
+  ].join('\n'));
+  const { id } = await startGoal(request, { mode: 'persistent', harness: 'codex', verifyCommand: 'echo passed', reviewerHarness: 'claude' });
+  await waitForGoal(host, id, 'done');
+  assert.equal(calls().length, 2);
+  assert.match(calls()[1].prompt, /FAIL missing fixture/);
+  assert.ok(calls().every(call => call.args.includes('model_reasoning_effort=persistent')));
+  const args = JSON.parse(fs.readFileSync(path.join(workspace, 'reviewed'), 'utf8'));
+  assert.ok(args.includes('plan'));
+  assert.match(args[args.indexOf('-p') + 1], /passed/);
+  assert.match(host.store.getGoal(id).lastVerifyOutput, /claude · PASS/);
+});
+
+test('restarting after an execution receipt resumes verification without repeating the target or completed command', async t => {
+  const { host, workspace, dataDir, request, calls } = await recordingHost(t);
+  const { goal } = (await request('/api/goals', 'POST', { prompt: 'Persist settings', mode: 'persistent', verifyCommand: 'touch repeated' })).body;
+  const session = host.store.createSession({ workspace });
+  host.store.checkpointGoal(goal.id, { phase: 'verifying', iteration: 1, sessionId: session.id, verificationPending: true,
+    commandResult: { passed: true, output: 'Previously checked' }, lastSummary: 'Work finished' }, 'Saved the command result');
+  await host.close();
+  const next = await createHostServer({ port: 0, workspace, dataDir });
+  try {
+    assert.equal(next.store.getGoal(goal.id).phase, 'needs_human');
+    const route = 'http://127.0.0.1:' + next.port + '/api/goals/' + goal.id + '/resume';
+    const response = await fetch(route, { method: 'POST' });
+    assert.equal(response.status, 200);
+    await waitForGoal(next, goal.id, 'done');
+    assert.match(next.store.getGoal(goal.id).lastVerifyOutput, /Previously checked/);
+    assert.equal(fs.existsSync(path.join(workspace, 'repeated')), false);
+    assert.deepEqual(calls(), []);
+  } finally { await next.close(); }
+});
+
+test('GUI planner previews a sequence, enforces its budget, and refuses a stale human decision', async t => {
+  const { host, tmp, request } = await recordingHost(t);
+  const steps = [
+    { type: 'open_app', app: 'Safari' }, { type: 'press', key: 'cmd+t' }, { type: 'type', text: 'send it' },
+  ];
+  const record = { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ steps }) } };
+  fs.writeFileSync(path.join(tmp, 'bin', 'codex'), '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(JSON.stringify(record)) + ');\n');
+  const { id, route } = await startGoal(request, { skydive: true, safetyMode: 'guide', prompt: 'Draft an update', maxIterations: 2 });
+  await waitFor(() => host.store.getGoal(id).phase === 'needs_human');
+  const budget = host.store.getGoal(id);
+  assert.equal(budget.step, 2);
+  assert.equal(budget.gate, 'budget');
+  assert.equal(budget.lastAction.preview, true);
+  assert.equal(budget.instructions.length, 2);
+  await request(route + '/resume', 'POST', { note: 'Continue previewing.' });
+  await waitFor(() => host.store.getGoal(id).gate === 'approval');
+  const gate = host.store.getGoal(id);
+  assert.equal((await request(route + '/approve', 'POST', { decision: 'approve', gateId: budget.gateId })).status, 409);
+  assert.equal((await request(route + '/approve', 'POST', { decision: 'approve', gateId: gate.gateId })).status, 200);
+  await waitForGoal(host, id, 'done');
+  assert.equal(host.store.getGoal(id).instructions.length, 3);
+  assert.equal(host.store.getGoal(id).lastAction.preview, true);
+});
+
+test('Skydive frames are bounded and never resolve arbitrary paths', async () => {
+  const sandbox = createSkydive({ demo: true });
+  const signal = new AbortController().signal;
+  const ids = [];
+  for (let index = 0; index < 33; index++) {
+    const result = await sandbox.perform({ type: 'screenshot' }, 'drive', signal);
+    assert.ok(result.simulated);
+    ids.push(result.frameId);
+  }
+  assert.equal(sandbox.frame(ids[0]), undefined);
+  assert.equal(sandbox.frame(ids.at(-1)).mime, 'image/svg+xml');
+  assert.equal(sandbox.frame('/etc/passwd'), undefined);
+  sandbox.close();
+  assert.equal(sandbox.frame(ids.at(-1)), undefined);
 });

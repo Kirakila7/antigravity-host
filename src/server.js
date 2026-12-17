@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { HostStore } from './store.js';
 import { createRunManager } from './runs.js';
 import { createExecManager } from './exec.js';
+import { createPersistentEngine } from './persistent.js';
+import { createSkydive, describeAction, normalizeAction } from './skydive.js';
 import { GitWorktrees, demoCheckout, hasCommit, readGitDiff, resolveGitMember } from './git.js';
 import { captureAttachments, listWorkspaceFiles, readWorkspaceFile } from './files.js';
 import { arenaTargets, continuationPrompt, parseDelegation, buildHandoffPrompt, HARNESS_META } from './delegation.js';
@@ -16,7 +18,7 @@ import { generateQrSvg } from './qr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
-const VERSION = '0.5.0';
+const VERSION = '1.0.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -82,6 +84,7 @@ export async function createHostServer({
 
   const { active: activeRuns, execute: executeOnSession } = createRunManager(store, broadcast, demo);
   const terminal = createExecManager({ demo });
+  const skydive = createSkydive({ demo });
   const trees = new GitWorktrees(store.dataDir);
   const preparing = new Set(), reservedTrees = new Set(), removing = new Set();
   const conflict = message => Object.assign(new Error(message), { status: 409 });
@@ -156,6 +159,30 @@ export async function createHostServer({
     const worktree = await trees.create(source.workspace, harness + '-' + crypto.randomUUID().slice(0, 12));
     return { workspace: worktree.path, projectWorkspace: source.projectWorkspace || source.workspace, worktree };
   }
+  async function validateGoalSession(session) {
+    if (!session) throw conflict('The session is no longer available.');
+    await checkCheckout(session);
+    return authorizedWorkspace(session.workspace);
+  }
+  const goals = createPersistentEngine({
+    store, broadcast, terminal, demo, skydive, execute: executeOnSession, activeRuns, preparing,
+    validate: validateGoalSession,
+    async prepare(goal, signal) {
+      if (goal.sessionId) {
+        const session = store.getSession(goal.sessionId);
+        await validateGoalSession(session);
+        return session;
+      }
+      const workspace = await authorizedWorkspace(goal.workspace);
+      signal.throwIfAborted();
+      const loc = await location({ workspace }, goal.isolatedWorktree, goal.harness);
+      if (signal.aborted && loc.worktree) await trees.cleanup(loc.workspace);
+      signal.throwIfAborted();
+      const session = store.createSession({ ...loc, title: goal.title, harness: goal.harness, simulated: demo });
+      broadcast('session_created', { session });
+      return session;
+    },
+  });
   async function topHarnesses(simulated) {
     return arenaTargets(simulated ? {} : await discoverHarnesses(), simulated);
   }
@@ -201,7 +228,7 @@ export async function createHostServer({
       const body = await readBody(req);
       const session = store.getSession(id);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
-      if (preparing.has(id)) throw conflict('A session action is in progress.');
+      if (preparing.has(id) || goals.owns(id)) throw conflict('A session action is in progress.');
       preparing.add(id);
       try { return sendJson(res, status, await action(session, body)); }
       finally { preparing.delete(id); }
@@ -248,6 +275,67 @@ export async function createHostServer({
       return sendJson(res, 401, { error: 'Unauthorized: missing or invalid AntigravityHost pairing token.' });
     }
 
+    const goalRoute = pathname.match(/^\/api\/goals(?:\/([^/]+)(?:\/(start|pause|resume|approve))?)?$/);
+    if (goalRoute || pathname.startsWith('/api/skydive/')) {
+      if ((req.headers.origin && req.headers.origin !== urlObj.origin) || req.headers['sec-fetch-site'] === 'cross-site') {
+        return sendJson(res, 403, { error: 'Use the paired host for this request.' });
+      }
+      try {
+        const [, id, action] = goalRoute || [];
+        if (req.method === 'GET') {
+          if (goalRoute && !id) return sendJson(res, 200, { goals: store.listGoals() });
+          if (id && !action) return sendJson(res, 200, { goal: goals.get(id) });
+          if (pathname === '/api/skydive/doctor') return sendJson(res, 200, await skydive.doctor());
+          const frameId = pathname.match(/^\/api\/skydive\/frames\/([\da-f-]{36})$/)?.[1];
+          const frame = frameId && skydive.frame(frameId);
+          if (frame) {
+            res.writeHead(200, { 'Content-Type': frame.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'none'; sandbox" });
+            return res.end(frame.data);
+          }
+        }
+        if (req.method === 'DELETE' && id && !action) {
+          goals.remove(id);
+          return sendJson(res, 200, { ok: true });
+        }
+        if (req.method === 'POST' && pathname === '/api/skydive/stop') {
+          return sendJson(res, 200, { ok: true, stopped: goals.stopAll() });
+        }
+        if (['POST', 'PATCH'].includes(req.method)) {
+          if (req.headers['content-type'] && req.headers['content-type'].split(';')[0] !== 'application/json') return sendJson(res, 415, { error: 'Expected application/json.' });
+          const body = await readBody(req);
+          if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('Expected goal fields.');
+          if (req.method === 'PATCH' && id && !action) {
+            if (body.workspace !== undefined) await authorizedWorkspace(body.workspace);
+            return sendJson(res, 200, { goal: goals.patch(id, body) });
+          }
+          if (req.method === 'POST') {
+            if (goalRoute && !id) {
+              await authorizedWorkspace(body.workspace || store.state.activeWorkspace);
+              return sendJson(res, 201, { goal: goals.create(body) });
+            }
+            if (action) {
+              goals.get(id);
+              return sendJson(res, 200, { goal: action === 'pause' ? goals.pause(id) : goals.launch(id, action, body) });
+            }
+            if (pathname === '/api/skydive/action') {
+              const input = body.action ?? body.command ?? body;
+              const command = normalizeAction(typeof input === 'string' && /^[a-z_]+$/.test(input) ? { ...body, type: input } : input);
+              const goal = goals.create({ skydive: true, safetyMode: body.safetyMode ?? body.mode, sessionId: body.sessionId,
+                prompt: body.intent || body.prompt || describeAction(command) }, command);
+              try { goals.launch(goal.id, 'start'); }
+              catch (error) { goals.remove(goal.id); throw error; }
+              await goals.wait(goal.id);
+              const result = goals.get(goal.id);
+              return sendJson(res, 200, { ...result.lastAction, ok: result.phase === 'done', goalId: goal.id,
+                phase: result.phase, pendingQuestion: result.pendingQuestion, goal: result });
+            }
+          }
+        }
+        return sendJson(res, 404, { error: 'Not found' });
+      } catch (err) { return sendJson(res, err.status || 400, { error: err.message }); }
+    }
+
     const execStop = pathname.match(/^\/api\/exec\/([^/]+)\/stop$/);
     if (req.method === 'POST' && (pathname === '/api/exec' || execStop)) {
       if ((req.headers.origin && req.headers.origin !== urlObj.origin) || req.headers['sec-fetch-site'] === 'cross-site') {
@@ -292,7 +380,7 @@ export async function createHostServer({
       res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
       sseClients.add(res);
       // An authoritative snapshot closes the bootstrap/connect gap and repairs missed deltas on reconnect.
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions: store.listSessions(), workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace, recipes: store.listRecipes() })}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ goals: store.listGoals(), sessions: store.listSessions(), workspaces: store.state.workspaces, activeWorkspace: store.state.activeWorkspace, recipes: store.listRecipes() })}\n\n`);
       discoverAgyEcosystem({ maxWaitMs: 0 }).then(agy => {
         if (sseClients.has(res)) res.write(`event: ecosystem_updated\ndata: ${JSON.stringify({ agy })}\n\n`);
       }).catch(() => {});
@@ -328,6 +416,7 @@ export async function createHostServer({
         workspaces: store.state.workspaces,
         activeWorkspace: store.state.activeWorkspace,
         sessions: store.listSessions(),
+        goals: store.listGoals(),
         recipes: store.listRecipes(),
       });
     }
@@ -399,7 +488,7 @@ export async function createHostServer({
         const { path: target } = await readBody(req);
         if (typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('An absolute worktree path is required.');
         const bound = store.state.sessions.filter(s => usesCheckout(s, target));
-        if (removing.has(target) || reservedTrees.has(target) || terminal.uses(target) || bound.some(s => activeRuns.has(s.id) || preparing.has(s.id))) throw conflict('This worktree is in use.');
+        if (removing.has(target) || reservedTrees.has(target) || terminal.uses(target) || bound.some(s => activeRuns.has(s.id) || preparing.has(s.id) || goals.owns(s.id))) throw conflict('This worktree is in use.');
         removing.add(target);
         try {
           await trees.cleanup(target);
@@ -463,7 +552,7 @@ export async function createHostServer({
         for (const [key, value] of Object.entries(body)) {
           if (['pinned', 'unread', 'sandbox'].includes(key) && typeof value === 'boolean') patch[key] = value;
           else if (key === 'title' && typeof value === 'string' && value.trim()) patch.title = value.trim().slice(0, 80);
-          else if (key === 'effort' && ['low', 'medium', 'high', 'xhigh', 'max'].includes(value)) patch.effort = value;
+          else if (key === 'effort' && (['low', 'medium', 'high', 'xhigh', 'max'].includes(value) || (session.harness === 'codex' && value === 'persistent'))) patch.effort = value;
           else if (key === 'mode' && ['auto', 'accept-edits', 'plan'].includes(value)) patch.mode = value;
           else throw new Error(`Invalid session field: ${key}`);
         }
@@ -644,6 +733,7 @@ export async function createHostServer({
     if (req.method === 'POST' && stopMatch) {
       const sid = stopMatch[1];
       if (!store.getSession(sid)) return sendJson(res, 404, { error: 'Session not found' });
+      goals.pauseSession(sid);
       activeRuns.get(sid)?.abort();
       return sendJson(res, 200, { ok: true });
     }
@@ -652,7 +742,7 @@ export async function createHostServer({
     if (req.method === 'DELETE' && sessionMatch) {
       const sid = sessionMatch[1];
       const ids = store.descendantIds(sid);
-      if (ids.some(id => preparing.has(id))) return sendJson(res, 409, { error: 'A session action is in progress.' });
+      if (ids.some(id => preparing.has(id) || goals.owns(id))) return sendJson(res, 409, { error: 'A session action is in progress.' });
       for (const id of ids) activeRuns.get(id)?.abort();
       const ok = store.deleteSession(sid);
       if (ok) broadcast('session_deleted', { id: sid, ids });
@@ -743,6 +833,8 @@ export async function createHostServer({
     host,
     token: store.state.token,
     close: () => {
+      goals.close();
+      skydive.close();
       for (const run of activeRuns.values()) run.abort();
       activeRuns.clear();
       for (const client of sseClients) { try { client.end(); } catch {} }

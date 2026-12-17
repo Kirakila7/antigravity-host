@@ -25,12 +25,37 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 
 ---
 
+## ∞ D-one · Persistent goals and Skydive (v1.0.0)
+
+Use **Alt+V** to cycle through D-one, Studio and Antigravity Native. In D-one, describe a goal and choose **Quick** for a single attempt or **Persistent** for a supervised loop. **Options** lets you set completion criteria, a verification command, a second harness to review the result and an isolated Git worktree. Choose **Mini Note** for a compact window, or open `/?view=done&mini=1`.
+
+按 **Alt+V** 切换便签、Studio 和 Antigravity Native。输入目标后可选择**快速**执行一次，或选择**持续**让智能体根据验证结果修复并重试。在**选项**里设置完成标准、验证命令、复核智能体和独立工作树。点击**查看实时过程**可回到原会话。
+
+Each attempt uses the same conversation and checkout. Both checks must pass when configured. Without an external check the host relies on the agent’s report. Codex receives `-c model_reasoning_effort=persistent` in Persistent mode. The installed CLI and model must support that setting. By default, a goal has five attempts and 60 minutes. A failed final check, an interruption or a human decision puts the goal in **Needs You**. Review the trace before resuming. Resume renews an exhausted budget. An interrupted command may already have changed the workspace.
+
+### Skydive
+
+Turn on **Skydive** in D-one or choose **Skydive in this session** from a conversation’s menu. Persistent supervision and **Dry-run** are selected initially. In `--demo`, choose **Try a supervised demo** on an empty board to walk through a simulated email approval. No desktop input or capture occurs in demo.
+
+| Mode | Behavior |
+| --- | --- |
+| Dry-run | Preview targets and steps without desktop input. |
+| Guide | Read step-by-step instructions and perform the task yourself. |
+| Background | Open apps without activation or press accessible controls. Unsupported actions pause. |
+| Drive | Send live input to the Mac. Review the target and focus before approving any step. |
+
+Direct commands such as `open Safari`, `press cmd+t`, `click 120 340`, `scroll down` and `type Hello` need no model. For free-form GUI plans choose Codex or Claude. Live planning shares the front window’s accessibility information with that harness. Recent thumbnails are held locally in memory and available to paired devices. Goal prompts and traces are saved in the local host state. Keep secrets out of them.
+
+Use **Stop** or press **Esc twice** in the web app to interrupt active goals. Risky actions require explicit approval. Check the permissions indicator for Accessibility and Screen Recording. The gate uses rules and cannot identify every unsafe action. Only pair trusted devices and run trusted verification commands, which execute with your account’s permissions.
+
+开启 **Skydive** 后默认使用持续监督与预演模式。**引导**只显示步骤，**后台**和**实操**会操作真实 Mac。实操规划会将前台窗口的辅助功能信息提供给所选智能体。高风险操作需明确批准。请确认目标和焦点，仅配对可信设备，避免输入敏感信息。在网页内连按两次 **Esc** 可紧急停止。使用 `--demo` 可在模拟桌面上体验完整流程。
+
 ## AntigravityHost vs. CodexHost vs. Orca
 
 | Feature | **AntigravityHost** | **CodexHost** | **Orca** |
 | --- | :---: | :---: | :---: |
 | **Primary Engine** | **Google Antigravity (`agy`)** | OpenAI Codex | Multi-CLI Worktrees |
-| **Dual Interface (`Studio (DSH)` ⇄ `Antigravity Native`)** | ✅ 1-Click (`Alt+V`), shared SSE | ❌ Single UI | ❌ Single UI |
+| **Three interfaces (∞ D-one, Studio, Antigravity Native)** | ✅ 1-Click (`Alt+V`), shared SSE | ❌ Single UI | ❌ Single UI |
 | **Multi-Agent Split Arena (`#arena` + Adopt Winner)** | ✅ 3-Column Live Compare | ❌ | ❌ |
 | **Isolated Git Worktrees per Session / Delegate** | ✅ Managed Branches + Safe Cleanup | ❌ | ✅ |
 | **Cross-Device `Plan → Approve` Gate (Desktop ↔ iPhone)** | ✅ Race-Safe SSE Sync | ❌ | ❌ |
@@ -47,7 +72,7 @@ npx -y github:Kirakila7/antigravity-host --demo --open
 
 ## Screenshots / 全功能实机画廊 (v0.5.0)
 
-**One host. Zero dependencies. Five releases of polish.** Switch between **Studio (DSH)** and **Antigravity Native** (`Alt+V`), flip **EN / 中文** in one click, compare 3 models in **`#arena`**, run isolated Git worktrees, approve plans from your iPhone, inspect `@file` & colored Git diffs, or pop open the **`⌘J` Terminal Drawer**.
+Switch between **∞ D-one**, **Studio (DSH)** and **Antigravity Native** (`Alt+V`), flip **EN / 中文** in one click, compare 3 models in **`#arena`**, run isolated Git worktrees, approve plans from your iPhone, inspect `@file` & colored Git diffs, or pop open the **`⌘J` Terminal Drawer**.
 
 <table>
   <tr>

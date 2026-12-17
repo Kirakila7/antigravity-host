@@ -125,7 +125,12 @@ export function harnessEvents(harness, line) {
     status: item.status === 'failed' || item.exit_code > 0 ? 'error' : done ? 'done' : 'running' } }];
 }
 
-function buildCliCommand(harness, binPath, prompt, session) {
+export function buildCliCommand(harness, binPath, prompt, session) {
+  if (session.planner) {
+    if (harness === 'claude') return { bin: binPath, args: ['-p', prompt, '--tools', '', '--strict-mcp-config', '--verbose', '--output-format', 'stream-json'] };
+    if (harness === 'codex') return { bin: binPath, args: ['exec', '--json', '--sandbox', 'read-only', '-c', 'features.shell_tool=false', '-c', 'mcp_servers={}', '--', prompt] };
+    throw new Error('Choose Codex or Claude for GUI planning, or enter a direct Skydive command.');
+  }
   if (harness === 'agy') {
     const args = ['--print', '--output-format', 'stream-json'];
     if (session.externalConversationId) {
@@ -149,7 +154,8 @@ function buildCliCommand(harness, binPath, prompt, session) {
   }
   if (harness === 'codex') {
     const sandbox = session.mode === 'plan' ? 'read-only' : session.mode === 'accept-edits' ? 'workspace-write' : null;
-    return { bin: binPath, args: ['exec', '--json', ...(sandbox ? ['--sandbox', sandbox] : []), '--', prompt] };
+    const effort = session.effort === 'persistent' || session.mode === 'persistent' ? ['-c', 'model_reasoning_effort=persistent'] : [];
+    return { bin: binPath, args: ['exec', '--json', ...effort, ...(sandbox ? ['--sandbox', sandbox] : []), '--', prompt] };
   }
   if (harness === 'gemini') {
     return { bin: binPath, args: ['-p', prompt] };
@@ -201,12 +207,13 @@ export function startHarnessRun({
     };
   }
 
-  if (session.mode === 'plan' && !['agy', 'claude'].includes(harness)) {
+  if (!session.planner && !session.review && session.mode === 'plan' && !['agy', 'claude'].includes(harness)) {
     prompt = 'Plan this task. Return the proposed steps and wait for approval before making changes.\n\n' + prompt;
   }
   const spec = buildCliCommand(harness, binPath, prompt, session);
   const child = spawn(spec.bin, spec.args, {
     cwd: session.workspace || process.cwd(),
+    detached: process.platform !== 'win32',
     env: { ...process.env, PATH: buildSearchPath(), FORCE_COLOR: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -281,8 +288,15 @@ export function startHarnessRun({
 
   return {
     abort: () => {
+      if (aborted || !child.pid || child.exitCode !== null) return;
       aborted = true;
-      try { child.kill('SIGTERM'); } catch {}
+      if (process.platform === 'win32') return child.kill();
+      const terminate = signal => {
+        try { process.kill(-child.pid, signal); } catch (error) { if (error.code !== 'ESRCH') child.kill(signal); }
+      };
+      terminate('SIGTERM');
+      const escalation = setTimeout(() => terminate('SIGKILL'), 500);
+      child.once('close', () => { clearTimeout(escalation); terminate('SIGKILL'); });
     },
     done,
   };

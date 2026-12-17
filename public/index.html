@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#12131b">
   <meta name="description" content="A local agent workspace for Antigravity, Claude Code, Codex and your other harnesses.">
   <meta property="og:title" content="AntigravityHost">
-  <meta property="og:description" content="One local host. Two interfaces. Parallel agents, live conversations and workspace changes.">
+  <meta property="og:description" content="One local host. Three interfaces. Persistent goals, parallel agents and live conversations.">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="manifest" href="/manifest.json">
@@ -14,10 +14,13 @@
   <link rel="apple-touch-icon" href="/icon-192.png">
   <title>AntigravityHost</title>
   <script>
-    for (const [key, values] of Object.entries({ view: ['studio','native'], theme: ['dark','paper'], surface: ['flat','mica'] })) {
+    for (const [key, values] of Object.entries({ view: ['studio','native','done'], theme: ['dark','paper'], surface: ['flat','mica'] })) {
       const saved = localStorage.getItem('agy_host_' + key);
       if (values.includes(saved)) document.documentElement.dataset[key] = saved;
     }
+    const query = new URLSearchParams(location.search);
+    if (['studio','native','done'].includes(query.get('view'))) document.documentElement.dataset.view = query.get('view');
+    if (query.get('mini') === '1') document.documentElement.dataset.mini = '1';
   </script>
   <link rel="stylesheet" href="/app.css">
 </head>
@@ -25,6 +28,7 @@
   <header class="appbar">
     <div class="brand"><img src="/mark.svg" width="28" height="28" alt=""><span>Antigravity<span class="brand-tail">Host</span></span></div>
     <div class="view-switch" role="group" aria-label="Interface (Alt+V)">
+      <button data-view-choice="done" title="∞ D-one · Alt+V">∞ D-one</button>
       <button data-view-choice="studio" title="Studio · Alt+V"><svg class="ico" aria-hidden="true"><use href="/icons.svg#studio"/></svg>Studio</button>
       <button data-view-choice="native" title="Antigravity Native · Alt+V"><svg class="ico" aria-hidden="true"><use href="/icons.svg#native"/></svg><span><span class="wide-label">Antigravity </span>Native</span></button>
     </div>
@@ -37,6 +41,49 @@
       <button class="icon-btn desktop" id="qrBtn" aria-label="Pair a device" title="Pair a device"><svg class="ico" aria-hidden="true"><use href="/icons.svg#qr"/></svg></button>
     </div>
   </header>
+  <main id="doneView" aria-label="∞ D-one">
+    <div class="note-page">
+      <header class="note-header">
+        <h1>∞ D-one</h1>
+        <span id="goalDemo" hidden data-i18n>Demo</span>
+        <button id="miniNote"></button>
+      </header>
+      <form id="goalForm">
+        <div class="note-input">
+          <textarea id="goalPrompt" rows="2" required maxlength="8000" placeholder="What would you like to get done?" aria-label="Goal"></textarea>
+          <button id="goalSubmit" type="submit" aria-label="Start goal" title="Start goal"><svg class="ico" aria-hidden="true"><use href="/icons.svg#up"/></svg></button>
+        </div>
+        <div class="note-tools">
+          <div class="note-modes">
+            <button type="button" data-goal-mode="quick" aria-pressed="true" data-i18n>⚡ Quick</button>
+            <button type="button" data-goal-mode="persistent" aria-pressed="false" data-i18n>∞ Persistent</button>
+          </div>
+          <button type="button" id="skydiveToggle" aria-pressed="false">🖥️ Skydive</button>
+          <select id="goalHarness" aria-label="Harness"></select>
+          <button type="button" id="goalSettings" aria-controls="goalDetails" aria-expanded="false" data-i18n>Options</button>
+        </div>
+        <div id="skyOptions" hidden>
+          <select id="safetyMode" aria-label="Safety mode">
+            <option value="dry-run" data-i18n>Dry-run</option><option value="guide" data-i18n>Guide</option>
+            <option value="background" data-i18n>Background</option><option value="drive" data-i18n>Drive</option>
+          </select>
+          <button type="button" id="skyDoctor"></button>
+          <span id="skyLinks" hidden><a id="skyAx" data-i18n>Accessibility</a> · <a id="skyScreen" data-i18n>Screen Recording</a></span>
+          <small id="skyHint"></small>
+        </div>
+        <div id="goalDetails" hidden>
+          <label><span data-i18n>Done criteria</span><input id="goalCriteria" placeholder="What counts as done?"></label>
+          <label><span data-i18n>Verify command</span><input id="goalVerify" placeholder="npm test" spellcheck="false"></label>
+          <label><span data-i18n>Reviewer</span><select id="goalReviewer"><option value="" data-i18n>No reviewer</option></select></label>
+          <label><span data-i18n>Max iterations</span><input type="number" id="goalLimit" required min="1" max="100" value="5"></label>
+          <label><span data-i18n>Deadline (minutes)</span><input type="number" id="goalMinutes" required min="1" max="10080" value="60"></label>
+          <label><input type="checkbox" id="goalIsolate"><span data-i18n>Isolated Worktree</span></label>
+        </div>
+      </form>
+      <div class="note-context"><button id="goalWorkspace" class="ellipsis"></button><button id="queueGoal" data-i18n>Queue for later</button></div>
+      <div id="goalList" aria-live="polite"></div>
+    </div>
+  </main>
   <div class="layout">
     <button id="drawerScrim" aria-label="Close drawer" tabindex="-1" hidden></button>
     <aside class="sidebar" id="sidebar" aria-labelledby="sidebarTitle">
@@ -59,6 +106,7 @@
         <div class="menu-wrap">
           <button id="threadMenuBtn" class="icon-btn" title="Conversation actions" aria-label="Conversation actions" aria-expanded="false" hidden><svg class="ico" aria-hidden="true"><use href="/icons.svg#more"/></svg></button>
           <div id="threadMenu" class="popover thread-menu" hidden>
+            <button id="sessionSkydive" data-i18n>Skydive in this session</button>
             <button data-action="rename" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#edit"/></svg>Rename</button><button data-action="pin"><svg class="ico" aria-hidden="true"><use href="/icons.svg#pin"/></svg><span id="threadPinText">Pin</span></button>
             <button data-action="handoff" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg>Handoff to harness…</button>
             <button data-action="export-md" data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#file"/></svg>Export Markdown</button>
@@ -68,6 +116,7 @@
         </div>
         <button id="openInspectorBtn" class="icon-btn mobile" aria-label="Open inspector" aria-controls="inspector" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="/icons.svg#panel"/></svg></button>
       </header>
+      <div id="sessionSky" hidden></div>
       <nav id="turnNavigator" class="turn-nav studio-only" aria-label="Turn navigator" hidden><span data-i18n><svg class="ico" aria-hidden="true"><use href="/icons.svg#turns"/></svg>Turns</span><div id="turnButtons"></div></nav>
       <section class="messages" id="messages" aria-label="Agent timeline" tabindex="0"><div id="entries"></div></section>
       <div class="composer-wrap">
@@ -81,7 +130,7 @@
             <div class="composer-options">
             <label class="select-control harness-control" title="Conversation harness"><svg class="ico" aria-hidden="true"><use href="/icons.svg#terminal"/></svg><select id="harnessSelect" aria-label="Harness"><option value="agy">Antigravity</option></select></label>
             <label class="select-control" title="Execution mode"><select id="modeSelect" aria-label="Execution mode"><option value="auto" data-i18n>Auto</option><option value="accept-edits" data-i18n>Accept Edits</option><option value="plan" data-i18n>Plan</option></select></label>
-            <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low" data-i18n>Low</option><option value="medium" data-i18n>Medium</option><option value="high" selected data-i18n>High</option><option value="xhigh" data-i18n>XHigh</option><option value="max" data-i18n>Max</option></select></label>
+            <label class="select-control" title="Reasoning effort"><select id="effortSelect" aria-label="Reasoning effort"><option value="low" data-i18n>Low</option><option value="medium" data-i18n>Medium</option><option value="high" selected data-i18n>High</option><option value="xhigh" data-i18n>XHigh</option><option value="max" data-i18n>Max</option><option value="persistent" hidden data-i18n>Persistent</option></select></label>
             </div>
             <button type="button" class="icon-btn" id="sandboxBtn" aria-label="Antigravity sandbox" aria-pressed="true" title="Antigravity CLI sandbox"><svg class="ico" aria-hidden="true"><use href="/icons.svg#lock"/></svg></button>
             <button type="button" class="isolation-btn" id="worktreeBtn" aria-label="Isolated Worktree" aria-pressed="false" title="Isolated Worktree"><svg class="ico" aria-hidden="true"><use href="/icons.svg#branch"/></svg><span data-i18n>Isolated Worktree</span></button>

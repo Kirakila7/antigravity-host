@@ -22,6 +22,11 @@ export class HostStore {
     this.statePath = path.join(dataDir, 'state.json');
     this.backupPath = path.join(dataDir, 'state.backup.json');
     this.state = this._load();
+    for (const goal of this.state.goals) {
+      if (!['planning', 'executing', 'verifying', 'retrying'].includes(goal.phase)) continue;
+      const pendingQuestion = 'Host restarted. Inspect the last checkpoint and workspace before resuming.';
+      this.checkpointGoal(goal.id, { phase: 'needs_human', pendingQuestion, gate: 'interrupted' }, pendingQuestion);
+    }
   }
 
   _defaultState() {
@@ -38,6 +43,7 @@ export class HostStore {
         autoLoadLocalConfig: true,
       },
       sessions: [],
+      goals: [],
     };
   }
 
@@ -57,6 +63,7 @@ export class HostStore {
               })),
               workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces : [],
               recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
+              goals: Array.isArray(parsed.goals) ? parsed.goals : [],
             };
           }
         } catch {
@@ -94,6 +101,29 @@ export class HostStore {
     this.save();
     return clean;
   }
+
+  listGoals() { return this.state.goals; }
+
+  getGoal(id) { return this.state.goals.find(goal => goal.id === id); }
+
+  writeGoals(goals) {
+    const previous = this.state.goals;
+    this.state.goals = goals;
+    try { this.save(); }
+    catch (error) { this.state.goals = previous; throw error; }
+  }
+
+  checkpointGoal(id, changes, summary) {
+    const previous = this.getGoal(id);
+    const updatedAt = new Date().toISOString();
+    const goal = { ...previous, ...changes, id, updatedAt };
+    const checkpoint = { phase: goal.phase, iteration: goal.iteration, at: updatedAt, summary, sessionId: goal.sessionId };
+    goal.checkpoints = [...(previous?.checkpoints || []), checkpoint];
+    this.writeGoals([goal, ...this.state.goals.filter(entry => entry.id !== id)]);
+    return goal;
+  }
+
+  deleteGoal(id) { this.writeGoals(this.state.goals.filter(goal => goal.id !== id)); }
 
   listRecipes() { return [...builtins, ...this.state.recipes]; }
 
